@@ -50,6 +50,54 @@ classdef IMBackgroundProfileTests < matlab.unittest.TestCase
             end
         end
 
+        function splineUsesAbsoluteDensityAndAnIndependentBuoyancyScale(testCase)
+            zDomain = [-1000 0];
+            spline = BSpline(S=1,knotPoints=[-1000;-1000;-450;0;0],xi=[1;.5;0],xMean=1023,xStd=5);
+            z = reshape([-1000 -700 -450 -1 0 -300 -500 -30],2,2,2);
+            rho = spline.valueAtPoints(z);
+            N2 = -(9.81/1027.5)*spline.valueAtPoints(z,D=1);
+            background = IMBackground(rhoSpline=spline,rho0=1027.5,zDomain=zDomain,surfaceCondition="freeSurface");
+            defaultScale = IMBackground(rhoSpline=spline,zDomain=zDomain,surfaceCondition="freeSurface");
+            testCase.verifyEqual(defaultScale.rho0,1023);
+            testCase.verifyEqual(background.rho0,1027.5);
+            testCase.verifyEqual(background.rho(z),rho);
+            testCase.verifyEqual(background.N2(z),N2);
+            testCase.verifyEqual(background.profileKind,"spline");
+            testCase.verifyEqual(background.profileBreakpoints,-450);
+            record = background.rhoSplineRecord;
+            args = namedargs2cell(record);
+            rebuilt = BSpline(args{:});
+            testCase.verifyEqual(rebuilt.valueAtPoints(z),rho);
+            evp = IMInternalModes.waveModesAtWavenumber(background,k=2e-4);
+            testCase.verifyEqual(evp.background.rhoSplineRecord,record);
+
+            spline.xi = zeros(size(spline.xi));
+            testCase.verifyEqual(background.rho(z),rho);
+            testCase.verifyEqual(background.N2(z),N2);
+        end
+
+        function splineRequiresOneProfileSourceAndDomainCoverage(testCase)
+            spline = BSpline(S=1,knotPoints=[-900;-900;0;0],xi=[1;0],xMean=1023,xStd=5);
+            N2 = @(z) 1e-4*ones(size(z));
+            testCase.verifyError(@() IMBackground(N2=N2,rhoSpline=spline,zDomain=[-900 0],surfaceCondition="freeSurface"), ...
+                "IMBackground:InvalidProfileSource");
+            testCase.verifyError(@() IMBackground(rhoSpline=spline,zDomain=[-1000 0],surfaceCondition="freeSurface"), ...
+                "IMBackground:InvalidSplineDomain");
+            callback = IMBackground(N2=N2,zDomain=[-900 0],surfaceCondition="freeSurface");
+            testCase.verifyEmpty(callback.rhoSplineRecord);
+            testCase.verifyEmpty(callback.profileBreakpoints);
+            spline.xi = [];
+            testCase.verifyError(@() IMBackground(rhoSpline=spline,zDomain=[-900 0],surfaceCondition="freeSurface"), ...
+                "IMBackground:MissingSplineCoefficients");
+        end
+
+        function splineRequiresContinuousDensityAcrossInteriorKnots(testCase)
+            knots = [-900;-900;-450;-450;0;0];
+            spline = BSpline(S=1,knotPoints=knots,xi=[1;.8;.4;0],xMean=1023,xStd=5);
+            testCase.verifyError(@() IMBackground(rhoSpline=spline,zDomain=[-900 0],surfaceCondition="freeSurface"), ...
+                "IMBackground:DiscontinuousDensitySpline");
+        end
+
         function constantN2UsesDefaultSurfaceDensity(testCase)
             zDomain = [-400 0];
             N2 = 7e-5;

@@ -77,6 +77,24 @@ classdef IMVerticalGridTests < matlab.unittest.TestCase
             testCase.verifyLessThan(grid.z(end)-grid.z(end-1),grid.z(2)-grid.z(1))
         end
 
+        function smoothedGridCombinesSplineKnotsWithExplicitBreakpoints(testCase)
+            zDomain = [-1000 0];
+            knots = [-1000;-1000;-1000;-620;-250;0;0;0];
+            spline = BSpline(S=2,knotPoints=knots,xi=[1;.9;.5;.2;0],xMean=1023,xStd=5);
+            background = IMBackground(rhoSpline=spline,zDomain=zDomain,surfaceCondition="freeSurface");
+            callback = IMBackground(N2=background.N2,zDomain=zDomain,surfaceCondition="freeSurface");
+            inferred = IMVerticalGrid.smoothedBandwidth(background,33);
+            combined = IMVerticalGrid.smoothedBandwidth(background,33,breakpoints=[-400 -620 -1000 40]);
+            explicit = IMVerticalGrid.smoothedBandwidth(callback,33,breakpoints=[-620 -400 -250]);
+            testCase.verifyEqual(inferred.design.breakpoints,[-1000 -620 -250 0]);
+            testCase.verifyEqual(combined.design.breakpoints,[-1000 -620 -400 -250 0]);
+            testCase.verifyEqual(combined.z,explicit.z);
+            testCase.verifyEqual(combined.weights,explicit.weights);
+            restored = IMVerticalGrid.fromSnapshot(combined.snapshot());
+            testCase.verifyEqual(restored.design.breakpoints,combined.design.breakpoints);
+            testCase.verifyEqual(restored.z,combined.z);
+        end
+
         function smoothingLengthLimitsBracketTheRule(testCase)
             background = IMVerticalGridTests.neutralBackground();
             wide = IMVerticalGrid.smoothedBandwidth(background,33,smoothingLength=1e5,breakpoints=[-400 -200]);

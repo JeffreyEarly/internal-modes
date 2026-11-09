@@ -2,9 +2,10 @@ classdef IMBackground
     % Define the shared physical column used to create every mode family.
     %
     % A background derives density and buoyancy frequency from one supplied
-    % profile in physical depth. The density at the upper endpoint
-    % $$\rho(z_{\mathrm{surface}})=\rho_0$$ sets the Boussinesq reference
-    % density and the integration constant.
+    % profile in physical depth. Function inputs use the Boussinesq
+    % reference density $$\rho_0$$ at the upper endpoint. A density spline
+    % preserves its absolute density and can specify a separate reference
+    % density for scaling buoyancy.
     % Numerical coordinates and mode counts belong to the solver and mode
     % factories. Public state is read-only after construction.
     %
@@ -30,7 +31,9 @@ classdef IMBackground
         % - Topic: Inspect the physical column
         N2
 
-        % Surface density and Boussinesq reference density in kg per cubic meter.
+        % Boussinesq reference density in kg per cubic meter.
+        %
+        % For a function input this is also the surface density.
         % - Topic: Inspect the physical column
         rho0
 
@@ -59,15 +62,16 @@ classdef IMBackground
         % - Topic: Inspect the physical column
         surfaceCondition
 
-        % Source profile, `"arbitrary"`, `"constant"`, or `"exponential"`.
+        % Source profile, `"arbitrary"`, `"spline"`, `"constant"`, or `"exponential"`.
         %
         % - Topic: Inspect the physical column
         profileKind
 
-        % Analytical source parameters recorded by a source-specific factory.
+        % Parameters describing a known profile representation.
         %
         % Constant profiles record `N0`; exponential profiles record `N0`
-        % and `b`, with `N0` defined at `zDomain(2)`.
+        % and `b`, with `N0` defined at `zDomain(2)`. A spline profile
+        % records its degree, knots, coefficients, and density scaling.
         %
         % - Topic: Inspect the physical column
         profileParameters
@@ -82,6 +86,21 @@ classdef IMBackground
         % Shape-preserving density function in kg per cubic meter.
         % - Topic: Inspect the physical column
         rho
+
+        % Numeric constructor arguments for the supplied density spline.
+        %
+        % A spline record contains `S`, `knotPoints`, `xi`, `xMean`, and
+        % `xStd`. Other profile sources return an empty struct array.
+        %
+        % - Topic: Inspect the physical column
+        rhoSplineRecord
+
+        % Sorted distinct spline knots inside the physical depth domain.
+        %
+        % Other profile sources return an empty row vector.
+        %
+        % - Topic: Inspect the physical column
+        profileBreakpoints
 
         % Signed Coriolis frequency $$f_0=2\Omega\sin(\mathrm{latitude})$$.
         %
@@ -98,11 +117,12 @@ classdef IMBackground
         function self = IMBackground(options)
             % Create a background from a declared stratification profile.
             %
-            % Supply exactly one of `rho` or `N2`. A density source gives
-            % $$N^2=-(g/\rho_0)\,\partial_z\rho$$ by Chebfun differentiation.
-            % A stratification source is evaluated directly and supplies the
-            % density through a surface-anchored Chebfun antiderivative.
-            % Both conversions are independent of the solver coordinate and grid.
+            % Supply exactly one of `rho`, `rhoSpline`, or `N2`. A density
+            % function gives $$N^2=-(g/\rho_0)\,\partial_z\rho$$ by Chebfun
+            % differentiation. A density spline is copied at construction
+            % and supplies the absolute density and its analytic derivative.
+            % A stratification function is evaluated directly and supplies
+            % the density through a surface-anchored Chebfun antiderivative.
             % The supplied function must describe a fixed profile throughout
             % the lifetime of the background.
             %
@@ -110,7 +130,8 @@ classdef IMBackground
             % - Declaration: background = IMBackground(options)
             % - Parameter options.N2: shape-preserving squared buoyancy frequency as a function of depth
             % - Parameter options.rho: shape-preserving density as a function of depth
-            % - Parameter options.rho0: surface density, inferred from rho input or defaulting to 1025 for N2 input
+            % - Parameter options.rhoSpline: scalar BSpline of absolute density, with finite knots and continuity over zDomain
+            % - Parameter options.rho0: Boussinesq reference density, inferred from the density surface value or defaulting to 1025 for N2 input
             % - Parameter options.zDomain: strictly increasing `[bottom surface]` domain
             % - Parameter options.rotationRate: planetary rotation rate
             % - Parameter options.latitude: latitude in degrees north
@@ -120,6 +141,7 @@ classdef IMBackground
             arguments
                 options.N2 (1,1) function_handle
                 options.rho (1,1) function_handle
+                options.rhoSpline (1,1) BSpline
                 options.rho0 (1,1) double {mustBeReal, mustBeFinite, mustBePositive}
                 options.zDomain (1,2) double {mustBeReal, mustBeFinite}
                 options.rotationRate (1,1) double {mustBeReal, mustBeFinite, mustBeNonnegative} = 7.2921e-5
@@ -139,10 +161,47 @@ classdef IMBackground
             end
             hasN2 = isfield(options,"N2");
             hasDensity = isfield(options,"rho");
-            if hasN2 == hasDensity
-                error("IMBackground:InvalidProfileSource","Supply exactly one of rho or N2.");
+            hasSpline = isfield(options,"rhoSpline");
+            if nnz([hasN2 hasDensity hasSpline]) ~= 1
+                error("IMBackground:InvalidProfileSource","Supply exactly one of rho, rhoSpline, or N2.");
             end
-            if hasDensity
+            self.profileKind = "arbitrary";
+            self.profileParameters = struct();
+            if hasSpline
+                spline = options.rhoSpline;
+                knots = spline.knotPoints;
+                if isempty(knots) || any(~isfinite(knots)) || any(diff(knots) < 0) || ...
+                        knots(1) > options.zDomain(1) || knots(end) < options.zDomain(2)
+                    error("IMBackground:InvalidSplineDomain","rhoSpline must have finite nondecreasing knots that cover zDomain.");
+                end
+                [knotDepths,~,knotGroup] = unique(knots);
+                multiplicity = accumarray(knotGroup,1);
+                inColumn = knotDepths > knots(1) & knotDepths < knots(end) & ...
+                    knotDepths >= options.zDomain(1) & knotDepths <= options.zDomain(2);
+                if any(multiplicity(inColumn) > spline.S)
+                    error("IMBackground:DiscontinuousDensitySpline", ...
+                        "Use a continuous rhoSpline with knot multiplicity no greater than its degree at interior spline knots in zDomain.");
+                end
+                coefficients = spline.xi;
+                if isempty(coefficients)
+                    error("IMBackground:MissingSplineCoefficients","Set rhoSpline.xi before constructing the background.");
+                end
+                record = struct(S=spline.S,knotPoints=knots,xi=coefficients,xMean=spline.xMean,xStd=spline.xStd);
+                args = namedargs2cell(record);
+                spline = BSpline(args{:});
+                surfaceDensity = spline.valueAtPoints(options.zDomain(2));
+                if ~isfinite(surfaceDensity) || surfaceDensity <= 0
+                    error("IMBackground:InvalidSurfaceDensity","rhoSpline must give a finite positive density at the upper domain endpoint.");
+                end
+                rho0 = surfaceDensity;
+                if isfield(options,"rho0"), rho0 = options.rho0; end
+                buoyancyScale = -options.g/rho0;
+                self.N2 = @(z) buoyancyScale*spline.valueAtPoints(z,D=1);
+                densityEvaluator = @(z) spline.valueAtPoints(z);
+                self.densityEvaluatorFactory_ = @() densityEvaluator;
+                self.profileKind = "spline";
+                self.profileParameters = record;
+            elseif hasDensity
                 zSurface = options.zDomain(2);
                 rho = options.rho;
                 rho0 = rho(zSurface);
@@ -172,12 +231,23 @@ classdef IMBackground
             self.latitude = options.latitude;
             self.g = options.g;
             self.surfaceCondition = surfaceCondition;
-            self.profileKind = "arbitrary";
-            self.profileParameters = struct();
         end
 
         function value = get.rho(self)
             value = self.densityEvaluatorFactory_();
+        end
+
+        function value = get.rhoSplineRecord(self)
+            value = struct([]);
+            if self.profileKind == "spline", value = self.profileParameters; end
+        end
+
+        function value = get.profileBreakpoints(self)
+            value = zeros(1,0);
+            record = self.rhoSplineRecord;
+            if isempty(record), return; end
+            knots = record.knotPoints.';
+            value = unique(knots(knots > self.zDomain(1) & knots < self.zDomain(2)));
         end
 
         function value = get.f0(self)

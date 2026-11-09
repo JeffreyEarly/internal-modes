@@ -257,15 +257,16 @@ classdef IMVerticalGrid
             % The smoothing changes only where points are placed; it does not
             % alter the physical stratification. `tildeF` defaults to the
             % full horizontal Coriolis component at the background latitude.
-            % Supply `breakpoints` at known kinks of N2 (for example the ends
-            % of a neutral layer) to represent the profile accurately.
+            % Spline-backed backgrounds supply their interior knots. Use
+            % `breakpoints` to add other depths where the representation
+            % should split, such as the ends of a neutral layer.
             %
             % - Topic: Create a vertical grid
             % - Declaration: grid = IMVerticalGrid.smoothedBandwidth(background,nPoints,options)
             % - Parameter background: IMBackground
             % - Parameter nPoints: number of points, at least three
             % - Parameter options.smoothingLength: positive length in meters; default 2.5*D/(nPoints-1)
-            % - Parameter options.breakpoints: interior depths where N2 is not smooth
+            % - Parameter options.breakpoints: additional interior depths where the representation should split
             % - Returns grid: smoothed-bandwidth grid with filter and map diagnostics in `design`
             arguments
                 background (1,1) IMBackground
@@ -283,7 +284,8 @@ classdef IMVerticalGrid
                     error("IMVerticalGrid:InvalidSmoothingLength","smoothingLength must be a positive finite scalar.");
                 end
             end
-            interior = unique(options.breakpoints(options.breakpoints > domain(1) & options.breakpoints < domain(2)));
+            breakpoints = [background.profileBreakpoints options.breakpoints];
+            interior = unique(breakpoints(breakpoints > domain(1) & breakpoints < domain(2)));
             breaks = [domain(1) interior domain(2)];
             f = background.f0;
             tildeF = 2*background.rotationRate*cosd(background.latitude);
