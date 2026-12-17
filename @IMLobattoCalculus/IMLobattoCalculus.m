@@ -117,6 +117,33 @@ classdef IMLobattoCalculus
             P = self.interpolationAtNativePoints(x(:));
         end
 
+        function values = interpolateDerivative(self,derivatives,zQuery)
+            % Evaluate a derivative supplied at the Lobatto nodes.
+            %
+            % Given physical samples of $$F_z$$, interpolate $$F_z/q$$
+            % in the native coordinate and multiply by $$q=dx/dz$$ at
+            % the query depths. This also works for a full primitive whose
+            % derivative has the highest degree represented by the nodes.
+            %
+            % - Topic: Apply vertical calculus
+            % - Declaration: values = calculus.interpolateDerivative(derivatives,zQuery)
+            % - Parameter derivatives: columns of physical derivatives on the Lobatto nodes
+            % - Parameter zQuery: query depths in meters
+            % - Returns values: physical derivatives with one row per query depth
+            arguments (Input)
+                self (1,1) IMLobattoCalculus
+                derivatives (:,:) double {mustBeFinite}
+                zQuery double {mustBeReal,mustBeFinite}
+            end
+            arguments (Output)
+                values (:,:) double
+            end
+            self.validateSamples(derivatives);
+            zQuery = zQuery(:);
+            native = derivatives./self.metricAtDepth(self.z);
+            values = self.metricAtDepth(zQuery).*(self.interpolationMatrix(zQuery)*native);
+        end
+
         function x = coordinateAtDepth(self,zQuery)
             % Evaluate the native coordinate at in-domain depths.
             %
@@ -427,6 +454,7 @@ classdef IMLobattoCalculus
             [atNode,index] = ismember(x,self.nativeCoordinate);
             P = zeros(numel(x),numel(self.z));
             P(sub2ind(size(P),find(atNode),index(atNode))) = 1;
+            if all(atNode), return; end
             terms = self.barycentricWeights.'./(x(~atNode)-self.nativeCoordinate.');
             P(~atNode,:) = terms./sum(terms,2);
         end

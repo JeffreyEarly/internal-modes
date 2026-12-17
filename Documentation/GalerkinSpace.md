@@ -1,8 +1,86 @@
 # A vertical Galerkin space
 
-`IMGalerkinSpace(grid,profiles)` represents the span of the columns you supply. It uses the [grid's mapped Lobatto calculus](VerticalGrids.md#mapped-lobatto-calculus) and strictly positive physical weights. Each real or complex column has one sample per depth, from bottom to surface.
+For dynamics, build one space directly from stratification with `IMGalerkinSpace.piecewiseChebyshev`. Waves, PV and the unit surface response can then represent the same vertical fields. The [runnable example](../ExamplesV2/directGalerkinModes.m) uses this approach at three wavenumbers.
 
-## Start with a constant and five wave profiles
+Use `IMSolverSpectral` when you want individual eigenfunctions of a selected branch. If you already know which profiles should span the space, [supply them explicitly](#supply-a-constant-and-five-wave-profiles) with `IMGalerkinSpace(grid,profiles)`. Both Galerkin workflows use the [grid's mapped Lobatto calculus](VerticalGrids.md#mapped-lobatto-calculus) and positive physical weights.
+
+## Build a space from stratification
+
+The following column has a weakly stratified surface layer. The sign of $$N^2-f_0^2$$ changes at a depth of 250 m. Build the space once, before choosing a horizontal wavenumber or a forcing.
+
+```matlab
+latitude = 33;
+rotationRate = 7.2921e-5;
+f = 2*rotationRate*sind(latitude);
+N2 = @(z) f^2*(1/4+12*(z/1000).^2);
+background = IMBackground(N2=N2,zDomain=[-1000 0],latitude=latitude,rotationRate=rotationRate,surfaceCondition="freeSurface");
+space = IMGalerkinSpace.piecewiseChebyshev(background);
+space.grid.interfaces           % -250 m
+space.diagnostics.degree        % [136 20]
+space.diagnostics.quadraturePoints  % [1536 512]
+space.nModes                    % 157
+
+% Refine the polynomials on exactly the same grid.
+refined = IMGalerkinSpace.piecewiseChebyshev(space.grid,degree=[176 24]);
+```
+
+Each element has its own polynomial of degree $$p_e$$ in the mapped coordinate. The elements share a single value at their common vertex. This leaves $$1+\sum_e p_e$$ independent directions, here 157, sampled on 2048 quadrature rows. The eigenproblems determine how those directions combine into physical modes.
+
+**How many modes are accurate?** The 157 directions fix the size of the wave and PV eigenproblems. The 2048 rows determine how their integrals are evaluated. To establish the accuracy of an individual mode, match its depth and profile to an independent solution or a finer calculation. To assess a field reconstructed from many modes, check the field, its shear and the energy in each branch under [independent degree and quadrature refinement](GalerkinVerification.md).
+
+The factory replaces the bottom vertex function with the constant, which is the sum of all vertex functions. Within each element it adds $$T_j(x)-T_{j-2}(x)$$ for $$j=2,\ldots,p_e$$ in the local coordinate $$x\in[-1,1]$$. These polynomials vanish at both ends. The constant has exactly zero shear, so the first coefficient of a projected flux divergence is $$(J_s-J_b)/D$$ to roundoff.
+
+### Choose interfaces and resolution
+
+The factory detects sign changes in the physical stratification before constructing the bandwidth grid. Supply `breakpoints` at known jumps or kinks. Sign-changing jumps split the domain at the join. The detector ignores endpoint roots and isolated tangencies. Specify `interfaces` to override detection, including for intervals where $$N^2=f_0^2$$. Use `interfaces=[]` for a single element.
+
+| Geometry, bottom to surface | Starting degree | Starting quadrature points |
+| --- | --- | --- |
+| One element | 136 | 1536 |
+| One weak surface layer or one explicit interface | `[136 20]` | `[1536 512]` |
+| Multiple interfaces or a detected weak bottom layer | Supply one degree per element | $$2p_e+1$$ per element |
+
+These are starting resolutions. Increase `degree` and `quadraturePoints` independently to assess convergence. Each element needs at least three quadrature points and more points than its degree. The factory uses raw bandwidth by default. A positive `smoothingLength` in meters filters the metric over the entire column. To reuse an existing `IMVerticalGrid` or `IMCompositeVerticalGrid`, pass it in place of the background and supply `degree`. This preserves its original metric and quadrature.
+
+For [a composite grid](VerticalGrids.md#one-value-and-two-slopes-at-an-interface), the QR uses the sum of the two masses at each shared depth. The basis then expands back to both quadrature rows before differentiation and integration. The rows of `P` and `Q` agree exactly there. The one-sided rows of `Pz` can differ, and each carries its own weight in the flux pairing. To supply continuous profiles sampled at `grid.zUnique`, call `IMGalerkinSpace(grid,values(grid.valueIndex,:))`.
+
+### Solve on the composite grid
+
+For a fixed surface weight and background, solve for PV once. Each horizontal wavenumber changes the waves, the unit surface response and the PV inversion factors. All three use the space constructed above.
+
+```matlab
+pvEVP = IMInternalModes.geostrophicAPVModes(background,g0=-background.g,gd=Inf);
+pv = space.solveEVP(pvEVP);
+for kappa = [1e-5 1e-4 1e-3]
+    waveEVP = IMInternalModes.waveModesAtWavenumber(background,k=kappa);
+    waves = space.solveEVP(waveEVP);
+    problem = IMGeostrophicZeroAPVModes.atWavenumber(background,kappa,endpoints="surface");
+    bb = space.solveGeostrophicZeroAPVModes(problem);
+    mu = pv.inversionFactors(kappa);
+end
+
+% Inspect the last wavenumber. A sign flag refers to the reduced problem.
+branches = waves.modeInfo.branch;
+counts = [nnz(branches=="surface") nnz(branches=="internal") nnz(branches=="subinertial")];
+uncertainSigns = nnz(~waves.diagnostics.depthSignResolved);
+weakResidual = max(waves.diagnostics.weakResidual);
+
+zI = space.grid.interfaces;
+F = waves.F(zI);
+G = waves.G(zI);
+below = waves.Fz(zI,side="lower");
+above = waves.Fz(zI,side="upper");
+interior = pv.GInterior(space.grid.z);
+surfaceResponse = bb.GInterior(zI,side="upper");
+```
+
+The [direct example](../ExamplesV2/directGalerkinModes.m) also projects a prescribed flux divergence and reconstructs two flows from their interior PV and surface anomaly. Compare `r = directGalerkinModes(); r.diagnostics` with the [verification results](GalerkinVerification.md). When frequencies cluster near $$|f_0|$$, use the sign of the equivalent depth and report energy in uncertain signs separately.
+
+At an interface, `F` is continuous for all three families. Waves also have a continuous bottom primitive `G` and a shared nodal value `Gz = F/D`. For a separate query at a join, specify `side="lower"` (deeper) or `side="upper"` (shallower) for `Fz`, geostrophic `GInterior` and geostrophic `G`. Queries on the full `space.grid.z` retain both rows. The grid recognizes a nominal interface depth within roundoff of the detected crossing.
+
+When $$N^2$$ jumps, place an interface at the jump. The solvers use the physical limit of $$N^2$$ from each element in its own volume terms. Each row of geostrophic `GInterior` uses the corresponding shear and stratification. Only the physical bottom and surface values of `G` come from the boundary conditions. Similarly, pass both one-sided samples of a discontinuous flux to `projectFluxDivergence`. Only the external fluxes appear in its boundary term.
+
+## Supply a constant and five wave profiles
 
 ```matlab
 background = IMBackground(N2=@(z) 1e-5+5e-5*exp(z/300),zDomain=[-1000 0],surfaceCondition="freeSurface");

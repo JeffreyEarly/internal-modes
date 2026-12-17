@@ -36,5 +36,5 @@ c = L\rhs;
 absolute = norm(L'*(L*c-rhs));
 scale = norm(L,1)*norm(L,inf)*norm(c)+beta*norm(s);
 diagnostics = struct(weakResidualAbsolute=absolute,weakResidual=absolute/max(scale,realmin));
-modes = IMGalerkinGeostrophicModes(self,problem,c,[],table(),diagnostics,1);
+modes = IMGalerkinGeostrophicModes(self,problem,c,[],table(),diagnostics,1,N2);
 end

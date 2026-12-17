@@ -332,6 +332,73 @@ classdef IMVerticalGrid
             arguments (Output)
                 grid (1,1) IMVerticalGrid
             end
+            [q,design] = IMVerticalGrid.bandwidthMetric(background,nPoints,options);
+            domain = background.zDomain;
+            D = background.D;
+            map = cumsum(q);
+            map = map-feval(map,domain(1));
+            lengthX = feval(map,domain(2));
+            if design.qMax-design.qMin <= 50*eps(design.qMax)
+                [z,rawWeights] = IMVerticalGrid.clenshawCurtis(nPoints,domain);
+                x = (z-domain(1))*lengthX/D;
+            else
+                [x,wx] = IMVerticalGrid.clenshawCurtis(nPoints,[0 lengthX]);
+                z = zeros(nPoints,1);
+                z([1 end]) = domain(:);
+                for j = 2:nPoints-1
+                    z(j) = fzero(@(depth) feval(map,depth)-x(j),domain);
+                end
+                rawWeights = wx./feval(q,z);
+            end
+            rawSum = sum(rawWeights);
+            w = (D/rawSum)*rawWeights;
+            inversionResidual = max(abs(feval(map,z)-x))/lengthX;
+            if any(diff(z) <= 0) || any(~isfinite(w) | w <= 0) || inversionResidual > 1e-10
+                error("IMVerticalGrid:UnqualifiedMap","The coordinate map must be invertible with positive weights.");
+            end
+            design.nativeCoordinate = x;
+            design.coordinateLength = lengthX;
+            design.mapResidual = inversionResidual;
+            design.weightRule = "Mapped Clenshaw-Curtis with physical Jacobian, normalized to integrate a constant exactly";
+            design.unadjustedRelativeDepthError = abs(rawSum-D)/D;
+            calculus = IMLobattoCalculus.fromMetric(q,z,x);
+            grid = IMVerticalGrid(z=z,weights=w,zDomain=domain,kind=design.rule,design=design,calculus=calculus);
+        end
+
+        function grid = modeRoots(basisSet,nPoints,options)
+            % Create the classical mode-root grid with fitted weights.
+            %
+            % Points are both endpoints plus the roots of a generating mode
+            % from `basisSet`, as in Early, Lelong and Smith (2020). Weights
+            % are the nonnegative, full-depth fit of `quadratureWeightsForPoints`
+            % to the leading `nFitModes` modes.
+            %
+            % - Topic: Create a vertical grid
+            % - Declaration: grid = IMVerticalGrid.modeRoots(basisSet,nPoints,options)
+            % - Parameter basisSet: numerical IMBasisSet supplying the generating modes
+            % - Parameter nPoints: exact number of points
+            % - Parameter options.nFitModes: modes in the weight fit; default nPoints-2, capped by the basis
+            % - Returns grid: mode-root grid; `design` holds root provenance and the weight fit
+            arguments
+                basisSet (1,1) IMBasisSet
+                nPoints (1,1) double {mustBeInteger, mustBeGreaterThanOrEqual(nPoints,3)}
+                options.nFitModes double = []
+            end
+            [z,gridDesign] = basisSet.modeRootGrid(nPoints=nPoints);
+            nFit = options.nFitModes;
+            if isempty(nFit), nFit = min(nPoints-2,size(basisSet.nativeModes,2)); end
+            [w,weightFit] = basisSet.quadratureWeightsForPoints(z=z,nModes=nFit);
+            zDomain = basisSet.zDomain;
+            w = w*(diff(zDomain)/sum(w));
+            design = struct(rule="modeRoots",gridDesign=gridDesign,nFitModes=nFit,weightFit=weightFit);
+            grid = IMVerticalGrid(z=z(:),weights=w(:),zDomain=zDomain,kind="modeRoots",design=design);
+        end
+    end
+
+    methods (Static, Access = ?IMCompositeVerticalGrid)
+        function [q,design] = bandwidthMetric(background,nPoints,options)
+            % Filter once with Neumann conditions at the physical boundaries.
+            % Each element restricts the same metric to its depth interval.
             domain = background.zDomain;
             D = background.D;
             if isempty(options.smoothingLength)
@@ -374,65 +441,11 @@ classdef IMVerticalGrid
             if ~isreal(q) || ~isfinite(qMin) || ~isfinite(qMax) || qMin <= 0
                 error("IMVerticalGrid:UnqualifiedMap","The represented bandwidth metric must be finite, real and strictly positive throughout the column.");
             end
-            map = cumsum(q);
-            map = map-feval(map,domain(1));
-            lengthX = feval(map,domain(2));
-            if qMax-qMin <= 50*eps(qMax)
-                [z,rawWeights] = IMVerticalGrid.clenshawCurtis(nPoints,domain);
-                x = (z-domain(1))*lengthX/D;
-            else
-                [x,wx] = IMVerticalGrid.clenshawCurtis(nPoints,[0 lengthX]);
-                z = zeros(nPoints,1);
-                z([1 end]) = domain(:);
-                for j = 2:nPoints-1
-                    z(j) = fzero(@(depth) feval(map,depth)-x(j),domain);
-                end
-                rawWeights = wx./feval(q,z);
-            end
-            rawSum = sum(rawWeights);
-            w = (D/rawSum)*rawWeights;
-            inversionResidual = max(abs(feval(map,z)-x))/lengthX;
-            if any(diff(z) <= 0) || any(~isfinite(w) | w <= 0) || inversionResidual > 1e-10
-                error("IMVerticalGrid:UnqualifiedMap","The coordinate map must be invertible with positive weights.");
-            end
             design = struct(rule=kind,smoothingLength=Ls, ...
                 smoothingLengthInGridSpacings=Ls*(nPoints-1)/D,tildeF=tildeF,breakpoints=breaks, ...
                 filterEquation=equation,filterConditioning=conditioning, ...
                 filterRelativeResidual=filterResidual,filterNeumannResidual=neumannResidual, ...
-                qMin=qMin,qMax=qMax,nativeCoordinate=x,coordinateLength=lengthX,mapResidual=inversionResidual, ...
-                weightRule="Mapped Clenshaw-Curtis with physical Jacobian, normalized to integrate a constant exactly", ...
-                unadjustedRelativeDepthError=abs(rawSum-D)/D);
-            calculus = IMLobattoCalculus.fromMetric(q,z,x);
-            grid = IMVerticalGrid(z=z,weights=w,zDomain=domain,kind=kind,design=design,calculus=calculus);
-        end
-
-        function grid = modeRoots(basisSet,nPoints,options)
-            % Create the classical mode-root grid with fitted weights.
-            %
-            % Points are both endpoints plus the roots of a generating mode
-            % from `basisSet`, as in Early, Lelong and Smith (2020). Weights
-            % are the nonnegative, full-depth fit of `quadratureWeightsForPoints`
-            % to the leading `nFitModes` modes.
-            %
-            % - Topic: Create a vertical grid
-            % - Declaration: grid = IMVerticalGrid.modeRoots(basisSet,nPoints,options)
-            % - Parameter basisSet: numerical IMBasisSet supplying the generating modes
-            % - Parameter nPoints: exact number of points
-            % - Parameter options.nFitModes: modes in the weight fit; default nPoints-2, capped by the basis
-            % - Returns grid: mode-root grid; `design` holds root provenance and the weight fit
-            arguments
-                basisSet (1,1) IMBasisSet
-                nPoints (1,1) double {mustBeInteger, mustBeGreaterThanOrEqual(nPoints,3)}
-                options.nFitModes double = []
-            end
-            [z,gridDesign] = basisSet.modeRootGrid(nPoints=nPoints);
-            nFit = options.nFitModes;
-            if isempty(nFit), nFit = min(nPoints-2,size(basisSet.nativeModes,2)); end
-            [w,weightFit] = basisSet.quadratureWeightsForPoints(z=z,nModes=nFit);
-            zDomain = basisSet.zDomain;
-            w = w*(diff(zDomain)/sum(w));
-            design = struct(rule="modeRoots",gridDesign=gridDesign,nFitModes=nFit,weightFit=weightFit);
-            grid = IMVerticalGrid(z=z(:),weights=w(:),zDomain=zDomain,kind="modeRoots",design=design);
+                qMin=qMin,qMax=qMax);
         end
     end
 

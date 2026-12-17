@@ -1,5 +1,7 @@
 # Vertical sampling grids in V2
 
+For a common vertical space for dynamics, start with [`space = IMGalerkinSpace.piecewiseChebyshev(background)`](GalerkinSpace.md#build-a-space-from-stratification). Inspect `space.grid.interfaces` and `space.diagnostics.quadraturePoints`. The factory detects crossings of $$N^2-f_0^2$$ and uses raw bandwidth by default. Pass `smoothingLength` in meters to filter the map. The [refinement study](GalerkinVerification.md) compares raw and smoothed bandwidth, physical depth and WKB at fixed degrees and quadrature counts.
+
 `IMVerticalGrid` holds a common set of depths and physical quadrature weights. Pass a mapped Chebyshev–Lobatto grid to `IMSolverSpectral` to use the same nodes and coordinate for the eigenproblem and subsequent vertical calculations.
 
 ```matlab
@@ -57,9 +59,39 @@ recovered = primitive.differentiate();   % F to roundoff
 
 The existing `calc.integrateFromSurface(F,zQuery)` integrates the interpolant of $$F$$ divided by the metric from each query depth to the surface using split Gauss–Legendre quadrature. `calc.quadratureRule(nPoints)` maps an interior Gauss–Legendre rule through the same coordinate. `calc.lobattoRule(nPoints)` resamples that coordinate with both endpoints and keeps the original map and smoothing length. Weak integration-by-parts accuracy depends on the resolved fields and the quadrature rule.
 
-`IMVerticalGrid.fromSnapshot(grid.snapshot())` reconstructs the map and operators from numerical data independently of a profile or mode solve. Mode-root grids and grids created from points and weights alone lack the map needed by `IMSolverSpectral(grid=grid)`. A custom grid can supply an explicit `IMLobattoCalculus` on the exact same nodes. Interior one-sided trace and piecewise field-reconstruction policies are separate capabilities.
+`IMVerticalGrid.fromSnapshot(grid.snapshot())` reconstructs the map and operators from numerical data independently of a profile or mode solve. Mode-root grids and grids created from points and weights alone lack the map needed by `IMSolverSpectral(grid=grid)`. A custom grid can supply an explicit `IMLobattoCalculus` on the exact same nodes.
+
+## One value and two slopes at an interface
+
+Use `IMCompositeVerticalGrid` when the field is continuous but its slope can change abruptly. Each element has its own Chebyshev polynomial and endpoint weights. The following field crosses zero at a depth of 50 m. Its slope changes from 1 below the interface to 3 above it.
+
+```matlab
+lower = IMVerticalGrid.physicalDepth([-1000 -50],65);
+upper = IMVerticalGrid.physicalDepth([-50 0],17);
+grid = IMCompositeVerticalGrid([lower upper]);
+t = grid.zUnique + 50;
+values = t + 2*max(t,0);
+F = values(grid.valueIndex,:);
+Fz = grid.calculus.differentiate(F);
+below = grid.calculus.differentiateAt(F,-50,side="lower");
+above = grid.calculus.differentiateAt(F,-50,side="upper");
+shearIntegral = grid.integrate(Fz.^2);  % 950 + 9*50
+```
+
+There are 81 distinct depths and 82 quadrature rows. Rows 65 and 66 share the same value of `F`. Each contributes its own derivative and weight to the integral. Use `grid.elementRows{e}` to select all rows of element `e`. When a query lands on an interface, both `interpolationMatrix` and `differentiateAt` require a side. A bottom primitive is continuous, so `primitive.evaluate(-50)` needs no side. Each element starts with the accumulated integral from below, and `primitive.differentiate()` uses the full series on each element.
+
+For a stretched grid, supply one point count per element in bottom-to-surface order. You can also join grids created by `IMVerticalGrid.fromMetric` directly.
+
+```matlab
+grid = IMCompositeVerticalGrid.bandwidth(background,interfaces=-50,nPoints=[1536 512],smoothingLength=0);
+primitive = grid.calculus.integrateFromBottom(background.N2(grid.z));
+```
+
+Use `interfaces` to split the polynomial approximation and `breakpoints` to help represent a nonsmooth stratification. A breakpoint alone leaves the number of elements unchanged. The default filter length uses the full depth and the number of distinct depths. The filter acts once across the column, with Neumann conditions only at the physical bottom and surface. Each element then uses the restriction of this common metric. Setting `smoothingLength=0` selects raw bandwidth. The composite grid supplies piecewise calculus. The single-polynomial solver `IMSolverSpectral` continues to take an `IMVerticalGrid`.
 
 ## The smoothed-bandwidth default
+
+Calling `IMVerticalGrid.bandwidth` or `IMCompositeVerticalGrid.bandwidth` directly selects smoothing by default. Use `smoothingLength=0` to reproduce the raw map used by the Galerkin factory. Supplying a grid to `IMGalerkinSpace.piecewiseChebyshev(grid,degree=...)` preserves its map and point counts.
 
 The stretching uses the local squared-frequency bandwidth
 

@@ -77,6 +77,8 @@ classdef (Abstract) IMGalerkinModes
         function values = F(self,z)
             % Evaluate F using the trial interpolant.
             %
+            % Both elements share the same F at an interior interface.
+            %
             % - Topic: Evaluate Galerkin modes
             % - Declaration: values = modes.F(z)
             % - Parameter z: physical depths in the grid domain
@@ -88,27 +90,37 @@ classdef (Abstract) IMGalerkinModes
             arguments (Output)
                 values (:,:) double
             end
+            grid = self.space.grid;
             values = self.space.P*self.coefficients;
-            if ~isequal(z,self.space.grid.z)
-                values = self.space.grid.calculus.interpolationMatrix(z)*values;
+            if isequal(z,grid.z), return; end
+            if isa(grid,"IMCompositeVerticalGrid")
+                values = grid.calculus.interpolationMatrix(z,side="upper")*values;
+            else
+                values = grid.calculus.interpolationMatrix(z)*values;
             end
         end
 
-        function values = Fz(self,z)
+        function values = Fz(self,z,options)
             % Differentiate the represented F profile in physical depth.
             %
+            % On the full grid, retain both interface rows. For a separate
+            % query at an interface, choose the deeper element with
+            % `side="lower"` or the shallower element with `side="upper"`.
+            %
             % - Topic: Evaluate Galerkin modes
-            % - Declaration: values = modes.Fz(z)
+            % - Declaration: values = modes.Fz(z,options)
             % - Parameter z: physical depths in the grid domain
+            % - Parameter options.side: "lower" or "upper" for a one-sided interface query
             % - Returns values: depth-by-mode shear
             arguments (Input)
                 self (1,1) IMGalerkinModes
                 z (:,1) double {mustBeReal,mustBeFinite}
+                options.side (1,1) string {mustBeMember(options.side,["","lower","upper"])} = ""
             end
             arguments (Output)
                 values (:,:) double
             end
-            values = self.evaluateDerivative(self.space.Pz*self.coefficients,z);
+            values = self.evaluateDerivative(self.space.Pz*self.coefficients,z,options.side);
         end
     end
 
@@ -120,14 +132,13 @@ classdef (Abstract) IMGalerkinModes
             self.diagnostics = diagnostics;
         end
 
-        function values = evaluateDerivative(self,values,z)
-            % Interpolate the native polynomial derivative before applying
-            % the map metric. This works for both F and the full primitive.
+        function values = evaluateDerivative(self,values,z,side)
             grid = self.space.grid;
-            if ~isequal(z,grid.z)
-                calculus = grid.calculus;
-                native = values./calculus.metricAtDepth(grid.z);
-                values = calculus.metricAtDepth(z).*(calculus.interpolationMatrix(z)*native);
+            if isequal(z,grid.z), return; end
+            if isa(grid,"IMCompositeVerticalGrid")
+                values = grid.calculus.interpolateDerivative(values,z,side=side);
+            else
+                values = grid.calculus.interpolateDerivative(values,z);
             end
         end
     end

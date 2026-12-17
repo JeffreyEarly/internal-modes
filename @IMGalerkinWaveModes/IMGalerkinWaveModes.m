@@ -54,8 +54,9 @@ classdef IMGalerkinWaveModes < IMGalerkinModes
         function values = Gz(self,z)
             % Evaluate the derivative of the full primitive.
             %
-            % This gives F/D on the grid. Between nodes the primitive
-            % integrates the interpolant of F divided by the map metric.
+            % This gives F/D on the grid, including at a shared interface.
+            % Between nodes each element integrates the interpolant of F
+            % divided by its own map metric.
             %
             % - Topic: Evaluate Galerkin modes
             % - Declaration: values = waves.Gz(z)
@@ -68,7 +69,7 @@ classdef IMGalerkinWaveModes < IMGalerkinModes
             arguments (Output)
                 values (:,:) double
             end
-            values = self.evaluateDerivative((self.space.P*self.coefficients)/self.space.grid.D,z);
+            values = self.evaluateDerivative((self.space.P*self.coefficients)/self.space.grid.D,z,"upper");
         end
     end
 end

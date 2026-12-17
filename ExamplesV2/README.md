@@ -5,7 +5,8 @@ These developer-facing scripts exercise the prerelease V2 API. They are not regi
 Start with the scripts that demonstrate normal application workflows:
 
 - `HydrostaticModesExponentialStratification.m` — solve and normalize an aligned hydrostatic family.
-- `galerkinModesOnSharedGrid.m` — solve for waves, PV and a unit surface buoyancy response in the same vertical space.
+- [directGalerkinModes.m](directGalerkinModes.m) — build a vertical space from stratification and reuse it for PV, waves and a unit surface response.
+- [galerkinModesOnSharedGrid.m](galerkinModesOnSharedGrid.m) — supply a constant, selected spectral modes and surface impulse profiles on one grid.
 - `WaveVortexVerticalGridDesign.m` — choose a point-limited F/G grid and retained mode count, retain negative APV modes, and compare signed projection diagnostics with positive Hilbert-majorant error magnitudes.
 - `GeostrophicGeneralizedPotentialEnstrophyModes.m` — compare generalized-potential-enstrophy modes, independently designed mode-root grids, and fitted quadrature weights at several horizontal wavenumbers.
 - `GeostrophicModesExponentialStratification.m` — construct generalized-energy APV modes through the public factory.
@@ -14,9 +15,25 @@ Start with the scripts that demonstrate normal application workflows:
 - `AnalyticalGeostrophicZeroAPVModes.m` — use exact constant/exponential boundary modes.
 - `waveModeCountsByWavenumber.m` — plot converged, grid-supported and combined leading wave-mode counts at every distinct positive Fourier radius of a specified periodic domain. Uses a fixed physical WKB–Chebyshev grid, two explicit eigenproblem resolutions, and the physical G Gram metric; reports the zero-wavenumber inertial inventory separately.
 
-## Waves, PV and boundary buoyancy on one grid
+## Build a common space for dynamics
 
 With InternalModes v2 and its dependencies installed, run the example directly. From a source checkout with the dependencies on the path, first run `addpath(pwd,"ExamplesV2","UnitTestsV2")` in the repository root.
+
+```matlab
+r = directGalerkinModes();
+r.space.grid.interfaces
+r.space.diagnostics.degree
+r.space.diagnostics.quadraturePoints
+r.space.nModes
+r.diagnostics
+r.solutions(2).waves.modeInfo
+suite = matlab.unittest.TestSuite.fromClass(?IMDirectGalerkinWorkflowTests);
+assertSuccess(run(suite))
+```
+
+The example detects the crossing at −250 m and constructs 157 directions on two elements. It solves for PV once. Each entry in `r.solutions` holds the waves, unit surface response and reconstructed fields at one wavenumber. The two columns of `phi` and `G` prescribe surface anomalies of zero and one. Compare them with `r.exact`. Run `results = IMDirectGalerkinWorkflowTests.measureConvergence();` for the full [degree, quadrature and map comparisons](../Documentation/GalerkinVerification.md).
+
+## Supply profiles on a single grid
 
 ```matlab
 r = galerkinModesOnSharedGrid();

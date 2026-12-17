@@ -106,7 +106,7 @@ classdef IMGalerkinWorkflowTests < matlab.unittest.TestCase
             % Reproduce the verification tables without rerunning any case.
             example = galerkinModesOnSharedGrid();
             bg = example.background;
-            ref = referenceProfiles(bg,example.kappa);
+            ref = galerkinReferenceProfiles(bg,example.kappa);
             referenceErrors = [ref.hError ref.shapeError];
             names = ["depth" "WKB" "raw" "default" "50m" "custom"];
             rows = cell(6,3);
@@ -190,48 +190,9 @@ b = integrateDerivative(grid,space,3*n);
 coarse = integrateDerivative(grid,space,2*n);
 row.flux = norm(r.fluxCoefficients-b)/norm(b);
 row.quadrature = norm(b-coarse)/norm(b);
-[row.depth,row.wave] = waveErrors(r.waves,ref);
+[row.depth,row.wave] = galerkinWaveErrors(r.waves,ref);
 row.bbF = norm(sqrt(ref.m).*(r.bb.F(ref.z)-ref.Fbb))/norm(sqrt(ref.m).*ref.Fbb);
 row.bbG = norm(sqrt(ref.m).*(r.bb.GInterior(ref.z)-ref.Gbb))/norm(sqrt(ref.m).*ref.Gbb);
-end
-
-function reference = referenceProfiles(bg,k)
-% A physical-depth comparison rule independent of every trial grid.
-[z,w] = legpts(321,bg.zDomain);
-reference.z = z(:);
-reference.m = w(:)/bg.D;
-reference.kD = k*bg.D;
-problem = IMInternalModes.waveModesAtWavenumber(bg,k=k);
-for n = [641 769]
-    solver = IMSolverSpectral(nEVP=n,coordinateKind="z");
-    modes = solver.solveEVP(problem,branch=["surface" "internal" "subinertial"],nModes=[1 2 1]);
-    if n == 641
-        coarse = modes;
-    end
-end
-reference.waves = modes;
-[reference.hError,reference.shapeError] = waveErrors(coarse,reference);
-
-% Start at the bottom with G=0. Normalize to G_s-F_s=1 at the surface.
-rhs = @(z,y) [-bg.N2(z)*y(2)/bg.g; -bg.g*k^2*y(1)/bg.f0^2];
-solution = ode45(rhs,bg.zDomain,[1;0],odeset("AbsTol",1e-13,"RelTol",1e-12));
-fields = deval(solution,reference.z).';
-reference.Fbb = fields(:,1)/(solution.y(2,end)-solution.y(1,end));
-reference.Gbb = fields(:,2)/(solution.y(2,end)-solution.y(1,end));
-end
-
-function [hError,shapeError] = waveErrors(waves,ref)
-% Match each reference independently by normalized wave-energy overlap.
-evaluate = @(modes) [sqrt(ref.m).*modes.F(ref.z); ref.kD*sqrt(ref.m).*modes.G(ref.z)];
-target = evaluate(ref.waves);
-candidate = evaluate(waves);
-overlap = (target./vecnorm(target))'*(candidate./vecnorm(candidate));
-overlap(ref.waves.modeInfo.branch ~= waves.modeInfo.branch.') = 0;
-[best,index] = max(abs(overlap),[],2);
-assert(all(best > 0.9) && numel(unique(index)) == numel(index),"Leading wave matches must be unambiguous.");
-phase = sign(diag(overlap(:,index)))';
-hError = max(abs(waves.h(index)./ref.waves.h-1));
-shapeError = max(vecnorm(candidate(:,index).*phase-target)./vecnorm(target));
 end
 
 function b = integrateDerivative(grid,space,n)

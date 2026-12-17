@@ -1,7 +1,8 @@
 classdef IMGalerkinSpace
     % Construct a depth-orthonormal vertical space on a mapped Lobatto grid.
     %
-    % The caller supplies the profiles that span the space. Ordered QR
+    % Use `piecewiseChebyshev` to build a continuous polynomial space
+    % from a background or a grid, or supply profiles directly. Ordered QR
     % produces a basis $$P$$ satisfying $$P^* M P=I$$ with physical
     % weights $$M=\operatorname{diag}(w)/D$$. The same grid supplies the
     % derivative and bottom primitive of every orthonormal profile.
@@ -24,7 +25,7 @@ classdef IMGalerkinSpace
     % - Declaration: classdef IMGalerkinSpace
 
     properties (SetAccess = private)
-        % Supplied grid in increasing depth order, including both endpoints.
+        % Bottom-to-surface quadrature grid with both rows at each interface.
         % - Topic: Inspect the space
         grid
 
@@ -34,7 +35,7 @@ classdef IMGalerkinSpace
         % - Topic: Inspect the space
         P
 
-        % Physical depth derivatives of the columns of P on the same grid.
+        % Physical depth derivatives of P, retaining both one-sided shears.
         % - Topic: Inspect the space
         Pz
 
@@ -45,7 +46,7 @@ classdef IMGalerkinSpace
         % - Topic: Inspect the space
         Q
 
-        % Full IMLobattoPrimitive representation of Q.
+        % Full bottom primitive of P/D, including all element offsets.
         %
         % Use `primitive.differentiate()` to recover $$P/D$$ with the
         % highest Chebyshev degree intact.
@@ -66,6 +67,8 @@ classdef IMGalerkinSpace
         % spectral norm of $$P^*MP-I$$. `surfaceTraceError` measures the
         % largest difference between the surface primitive and the
         % normalized quadrature mean of a column of P.
+        % The piecewise factory also records `interfaces`, `degree`,
+        % `quadraturePoints`, `smoothingLength` and the grid design.
         % - Topic: Inspect the space
         diagnostics
     end
@@ -83,15 +86,17 @@ classdef IMGalerkinSpace
             % Input order is preserved. Supply a column of ones first to
             % isolate the constant direction. A deficient input raises an
             % error identifying the numerical rank. No profiles are dropped.
+            % On a composite grid, supply identical values on the two
+            % interface rows. Only the QR combines their weights.
             %
             % - Topic: Create a Galerkin space
             % - Declaration: space = IMGalerkinSpace(grid,profiles,options)
-            % - Parameter grid: IMVerticalGrid with calculus and strictly positive weights
-            % - Parameter profiles: one real or complex column per supplied direction, one row per depth
+            % - Parameter grid: IMVerticalGrid or IMCompositeVerticalGrid with calculus and positive weights
+            % - Parameter profiles: one real or complex column per direction and one row per quadrature point
             % - Parameter options.rankTolerance: relative singular value cutoff after scaling, default 1e-12
             % - Returns self: orthonormal space with derivatives, primitives and diagnostics
             arguments (Input)
-                grid (1,1) IMVerticalGrid
+                grid (1,1) {mustBeA(grid,["IMVerticalGrid","IMCompositeVerticalGrid"])}
                 profiles (:,:) double {mustBeFinite}
                 options.rankTolerance (1,1) double {mustBeReal,mustBeFinite,mustBePositive,mustBeLessThan(options.rankTolerance,1)} = 1e-12
             end
@@ -105,7 +110,20 @@ classdef IMGalerkinSpace
             if size(profiles,1) ~= grid.nPoints || isempty(profiles)
                 error("IMGalerkinSpace:InvalidProfiles","Supply at least one profile with one row per grid point.");
             end
-            [P,T,info] = IMGalerkinSpace.orthonormalize(profiles,m,options.rankTolerance);
+            if isa(grid,"IMCompositeVerticalGrid")
+                % A shared value carries the sum of the two endpoint masses.
+                % Expand after QR so both copies are identical bit for bit.
+                first = [true; diff(grid.valueIndex) ~= 0];
+                repeated = find(~first);
+                if ~isequal(profiles(repeated,:),profiles(repeated-1,:))
+                    error("IMGalerkinSpace:DiscontinuousProfiles","Supply identical profile values on both rows of each interface.");
+                end
+                mass = accumarray(grid.valueIndex,m);
+                [values,T,info] = IMGalerkinSpace.orthonormalize(profiles(first,:),mass,options.rankTolerance);
+                P = values(grid.valueIndex,:);
+            else
+                [P,T,info] = IMGalerkinSpace.orthonormalize(profiles,m,options.rankTolerance);
+            end
             self.grid = grid;
             self.P = P;
             self.changeOfBasis = T;
@@ -209,6 +227,10 @@ classdef IMGalerkinSpace
         modes = solveGeostrophicZeroAPVModes(self,problem)
     end
 
+    methods (Static)
+        space = piecewiseChebyshev(source,options)
+    end
+
     methods (Access = private)
         N2 = stratification(self,problem)
         modes = solveWaves(self,evp,N2)
@@ -216,6 +238,8 @@ classdef IMGalerkinSpace
     end
 
     methods (Static, Access = private)
+        [interfaces,weakSurface] = detectInterfaces(background,breakpoints)
+        profiles = chebyshevProfiles(grid,degree)
         [P,T,info] = orthonormalize(profiles,m,rankTolerance)
         C = orientModes(C,F,G,inwardSlope)
     end

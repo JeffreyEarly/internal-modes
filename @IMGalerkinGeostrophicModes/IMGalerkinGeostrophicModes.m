@@ -11,9 +11,15 @@ classdef IMGalerkinGeostrophicModes < IMGalerkinModes
     % - Topic: Invert potential vorticity
     % - Declaration: classdef IMGalerkinGeostrophicModes < IMGalerkinModes
 
+    properties (Access = private)
+        % Physical samples used by the weak solve, including both limits.
+        volumeN2
+    end
+
     methods (Access = ?IMGalerkinSpace)
-        function self = IMGalerkinGeostrophicModes(space,problem,C,r,modeInfo,diagnostics,Bs)
+        function self = IMGalerkinGeostrophicModes(space,problem,C,r,modeInfo,diagnostics,Bs,N2)
             self@IMGalerkinModes(space,problem,C,diagnostics);
+            self.volumeN2 = N2;
             F = space.P([1 end],:)*C;
             if isa(problem,"IMGeostrophicZeroAPVModes")
                 self.normalization = "endpointResponse";
@@ -29,46 +35,67 @@ classdef IMGalerkinGeostrophicModes < IMGalerkinModes
     end
 
     methods
-        function values = GInterior(self,z)
+        function values = GInterior(self,z,options)
             % Evaluate the hydrostatic interior expression including its limits.
             %
             % Use these values at all quadrature nodes when computing
-            % volume terms with $$G=-g F_z/N^2$$.
+            % volume terms with $$G=-g F_z/N^2$$. On the full grid each
+            % interface row uses the shear and stratification from its own
+            % element. Separate queries at an interface require a side.
             %
             % - Topic: Evaluate Galerkin modes
-            % - Declaration: values = modes.GInterior(z)
+            % - Declaration: values = modes.GInterior(z,options)
             % - Parameter z: physical depths in the grid domain
+            % - Parameter options.side: "lower" or "upper" for a one-sided interface query
             % - Returns values: depth-by-mode interior displacements
             arguments (Input)
                 self (1,1) IMGalerkinGeostrophicModes
                 z (:,1) double {mustBeReal,mustBeFinite}
+                options.side (1,1) string {mustBeMember(options.side,["","lower","upper"])} = ""
             end
             arguments (Output)
                 values (:,:) double
             end
-            shear = self.Fz(z);
-            N2 = self.problem.N2(z);
-            if ~isequal(size(N2),size(z)) || ~isreal(N2) || any(~isfinite(N2) | N2 <= 0)
-                error("IMGalerkinGeostrophicModes:InvalidStratification","N2 must be finite and positive at every evaluation depth.");
+            args = namedargs2cell(options);
+            shear = self.Fz(z,args{:});
+            grid = self.space.grid;
+            if isequal(z,grid.z)
+                N2 = self.volumeN2;
+            else
+                N2 = self.problem.N2(z);
+                if isa(grid,"IMCompositeVerticalGrid")
+                    [atJoin,index] = grid.calculus.matchInterfaces(z);
+                    lower = find(diff(grid.valueIndex) == 0);
+                    rows = lower(index(atJoin))+(options.side == "upper");
+                    N2(atJoin) = self.volumeN2(rows);
+                end
+                if ~isequal(size(N2),size(z)) || ~isreal(N2) || any(~isfinite(N2) | N2 <= 0)
+                    error("IMGalerkinGeostrophicModes:InvalidStratification","N2 must be finite and positive at every evaluation depth.");
+                end
             end
             values = -self.problem.g*shear./N2;
         end
 
-        function values = G(self,z)
+        function values = G(self,z,options)
             % Evaluate G with the physical bottom and surface values.
             %
+            % At an interior interface use the same limits as GInterior.
+            %
             % - Topic: Evaluate Galerkin modes
-            % - Declaration: values = modes.G(z)
+            % - Declaration: values = modes.G(z,options)
             % - Parameter z: physical depths in the grid domain
+            % - Parameter options.side: "lower" or "upper" for a one-sided interface query
             % - Returns values: depth-by-mode displacement profiles with physical traces
             arguments (Input)
                 self (1,1) IMGalerkinGeostrophicModes
                 z (:,1) double {mustBeReal,mustBeFinite}
+                options.side (1,1) string {mustBeMember(options.side,["","lower","upper"])} = ""
             end
             arguments (Output)
                 values (:,:) double
             end
-            values = self.GInterior(z);
+            args = namedargs2cell(options);
+            values = self.GInterior(z,args{:});
             for j = 1:2
                 rows = z == self.space.grid.zDomain(j);
                 values(rows,:) = repmat(self.boundaryTraces.G(j,:),nnz(rows),1);

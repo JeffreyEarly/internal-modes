@@ -9,6 +9,12 @@ classdef IMVerticalGridCalculusTests < matlab.unittest.TestCase
     end
 
     methods (Test)
+        function singleNodalQuerySelectsExactlyOneRow(testCase)
+            grid = IMVerticalGrid.physicalDepth([-8 -2],5);
+            testCase.verifyEqual(grid.calculus.interpolationMatrix(-2),[0 0 0 0 1]);
+            testCase.verifyEqual(grid.calculus.interpolationMatrix(grid.z),eye(5));
+        end
+
         function physicalDepthCalculusPreservesComplexColumns(testCase)
             grid = IMVerticalGrid.physicalDepth([-8 -2],17);
             calculus = grid.calculus;

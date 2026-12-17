@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Join mapped Lobatto grids with `IMCompositeVerticalGrid`. Retain both one-sided derivatives and quadrature weights at each shared depth, integrate continuously across elements and optionally smooth the bandwidth over the full column.
+- Build a continuous vertical space directly with `IMGalerkinSpace.piecewiseChebyshev`. Detect sign changes of `N2-f0^2` or supply a grid. The constant test preserves the column flux budget, and polynomial degree and quadrature resolution can vary independently.
+- Solve wave, PV and zero-APV problems on composite Galerkin grids. Evaluate modes between nodes and select either side of an interface for shear and geostrophic displacement. At jumps, the weak equations use each element's physical stratification.
+- Run `directGalerkinModes` to reuse one stratification-based space at several wavenumbers. The convergence study checks fields, shear, primitives, fluxes, PV inversion and branch energies against independent references.
+- Fix interpolation at a single Lobatto node, including an element endpoint.
+
 ## [2.0.0-beta.12] - 2026-12-16
 
 - Reuse one mapped Chebyshev–Lobatto grid for spectral solves, differentiation, quadrature and bottom-referenced integration. Choose smoothed or unsmoothed bandwidth with `IMVerticalGrid.bandwidth`.

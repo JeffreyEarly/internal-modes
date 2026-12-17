@@ -53,7 +53,7 @@ absolute = vecnorm(lhs-C.*r);
 scale = norm(L,1)*norm(L,inf)+abs(alpha)*norm(s)^2+abs(r);
 diagnostics = struct(weakResidualAbsolute=absolute,weakResidual=absolute./max(scale,realmin), ...
     orthogonalityError=norm(C'*C-eye(self.nModes)),usedColumnBalance=useMean);
-modes = IMGalerkinGeostrophicModes(self,evp,C,r,selection.modeInfo,diagnostics,Bs);
+modes = IMGalerkinGeostrophicModes(self,evp,C,r,selection.modeInfo,diagnostics,Bs,N2);
 end
 
 function [C,r] = signedModes(L,s,alpha)
