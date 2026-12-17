@@ -5,6 +5,7 @@ These developer-facing scripts exercise the prerelease V2 API. They are not regi
 Start with the scripts that demonstrate normal application workflows:
 
 - `HydrostaticModesExponentialStratification.m` — solve and normalize an aligned hydrostatic family.
+- `galerkinModesOnSharedGrid.m` — solve for waves, PV and a unit surface buoyancy response in the same vertical space.
 - `WaveVortexVerticalGridDesign.m` — choose a point-limited F/G grid and retained mode count, retain negative APV modes, and compare signed projection diagnostics with positive Hilbert-majorant error magnitudes.
 - `GeostrophicGeneralizedPotentialEnstrophyModes.m` — compare generalized-potential-enstrophy modes, independently designed mode-root grids, and fitted quadrature weights at several horizontal wavenumbers.
 - `GeostrophicModesExponentialStratification.m` — construct generalized-energy APV modes through the public factory.
@@ -12,6 +13,27 @@ Start with the scripts that demonstrate normal application workflows:
 - `MeanDensityAnomalyModes.m` — project displacement and synthesize mean pressure.
 - `AnalyticalGeostrophicZeroAPVModes.m` — use exact constant/exponential boundary modes.
 - `waveModeCountsByWavenumber.m` — plot converged, grid-supported and combined leading wave-mode counts at every distinct positive Fourier radius of a specified periodic domain. Uses a fixed physical WKB–Chebyshev grid, two explicit eigenproblem resolutions, and the physical G Gram metric; reports the zero-wavenumber inertial inventory separately.
+
+## Waves, PV and boundary buoyancy on one grid
+
+With InternalModes v2 and its dependencies installed, run the example directly. From a source checkout with the dependencies on the path, first run `addpath(pwd,"ExamplesV2","UnitTestsV2")` in the repository root.
+
+```matlab
+r = galerkinModesOnSharedGrid();
+r.diagnostics
+grid = IMVerticalGrid.wkb(r.background,513);
+s = galerkinModesOnSharedGrid(grid=grid,seedCounts=[1 8 3],nImpulse=4);
+suite = matlab.unittest.TestSuite.fromClass(?IMGalerkinWorkflowTests);
+assertSuccess(run(suite))
+```
+
+The default uses 513 smoothed-bandwidth points in a 1,000 m column at 33° N. The upper 250 m have buoyancy frequency below the inertial frequency. A constant, eight free waves (one surface, five internal and two subinertial) and six surface impulse profiles span 15 directions. The reduced solver determines its own branch counts. Check `r.diagnostics.surfaceShearError` before assuming the grid resolves every impulse profile.
+
+Compare `r.inversions(j).phi` and `r.inversions(j).G` with `r.exact.phi` and `r.exact.G`. The three solutions use different PV surface weights. The columns prescribe surface buoyancy anomalies of zero and one. `phiSpread` measures relative agreement between surface weights, while `displacementError` measures the absolute depth RMS error against the exact interior displacement.
+
+Run `[byGrid,bySpace] = IMGalerkinWorkflowTests.measureConvergence();` to reproduce the grid and trial-space comparisons. The source checkout includes the results in `Documentation/GalerkinVerification.md`.
+
+## Wave counts
 
 Run the wave-count example after adding InternalModes and its dependencies to the MATLAB path:
 

@@ -57,6 +57,8 @@ function [transform,grid,assessment,basis] = hydrostaticRoot(background,nPoints,
 % max(128,4*nPoints) and doubles until this check passes (at most 2048 or
 % five resolution levels), trying physical z as a fallback at each level.
 % Root-count failures are recorded and refined. A supplied solver is used as given.
+% If it uses a supplied Lobatto grid, refinement keeps the original map
+% and smoothing length fixed while increasing the number of nodes.
 %
 % ```matlab
 % background = IMBackground(N2=@(z) 1e-4*exp(2*z/400),zDomain=[-1000 0],surfaceCondition="rigidLid");
@@ -146,7 +148,14 @@ for nEVP = resolutions
         else
             solver = options.solver;
         end
-        refinedSolver = IMSolverSpectral(nEVP=ceil(options.refinementFactor*nEVP),coordinateKind=coordinateKind);
+        nRefined = ceil(options.refinementFactor*nEVP);
+        if isempty(solver.grid)
+            refinedSolver = IMSolverSpectral(nEVP=nRefined,coordinateKind=coordinateKind);
+        else
+            [refinedZ,refinedWeights,~,calculus] = solver.grid.calculus.lobattoRule(nRefined);
+            refinedGrid = IMVerticalGrid(z=refinedZ,weights=refinedWeights,kind=solver.grid.kind,calculus=calculus);
+            refinedSolver = IMSolverSpectral(grid=refinedGrid);
+        end
         try
             [solvedBasis,convergence,z,rootDesign] = convergedFamily(background,solver,refinedSolver,nSolved,nPoints,zDomain);
             attempt = struct(nEVP=nEVP,coordinateKind=coordinateKind,maximumEquivalentDepthError=convergence.maximumEquivalentDepthError, ...

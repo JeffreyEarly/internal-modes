@@ -13,7 +13,9 @@ G = waves.G(z);
 waves.modeInfo
 ```
 
-Every numerical and analytical `solveEVP` call requires an explicit `nModes`; solver resolution does not choose a scientific mode inventory. Omitting the count raises an error before solving. `nModes=13` requests thirteen total columns. For this free-surface problem that prefix contains one surface-gravity mode and twelve internal modes. Every special sector consumes a requested column. `nModes=0` returns zero columns for either surface convention.
+Solvers derived from `IMSolver` require an explicit `nModes` in `solveEVP`. Omitting the count raises an error before solving. `nModes=13` requests thirteen total columns. For this free-surface problem that prefix contains one surface-gravity mode and twelve internal modes. Every special sector consumes a requested column. `nModes=0` returns zero columns for either surface convention.
+
+For a [Galerkin space](GalerkinSpace.md), the supplied profiles determine the dimension. Use `space.solveEVP(problem)` without a count to retain every direction in that space.
 
 ## Shared physics and independent solvers
 

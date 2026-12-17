@@ -1,12 +1,11 @@
 classdef IMSolverSpectral < IMSolver
     % Solve physical-coordinate EVPs with a Chebyshev spectral discretization.
     %
-    % `IMSolverSpectral` owns the numerical coordinate choice, Chebyshev
-    % resolution, derivative matrices, and physical-coordinate pullback
-    % rules. It is configured against an EVP or geostrophic zero-APV problem
-    % before solving. Stretched-coordinate values, inverse maps, Jacobians,
-    % and second derivatives use one smooth Chebfun representation, so
-    % reconstruction and sampled-field calculus share the same coordinate.
+    % Choose a coordinate and resolution when configuring the solver, or
+    % supply an `IMVerticalGrid` to use the same Lobatto points, map and
+    % physical quadrature for the solve and subsequent vertical calculus.
+    % The EVP or geostrophic zero-APV problem supplies the physical profile
+    % independently of the coordinate used to place the nodes.
     %
     % ```matlab
     % evp = IMInternalModes.waveModesAtWavenumber(N2=@(z) 1e-5*ones(size(z)), zDomain=[-1000 0], k=1e-4,surfaceBoundary=IMBoundaryCondition.dirichlet());
@@ -27,7 +26,15 @@ classdef IMSolverSpectral < IMSolver
         % Number of native EVP coefficients.
         %
         % - Topic: Inspect solvers
-        nEVP
+        nEVP = 64
+
+        % Supplied `IMVerticalGrid`, empty when the solver builds its own map.
+        %
+        % Grid points are ordered from bottom to surface. The solver's
+        % internal rows run from surface to bottom.
+        %
+        % - Topic: Inspect solvers
+        grid = []
 
         % Physical vertical domain.
         %
@@ -36,7 +43,8 @@ classdef IMSolverSpectral < IMSolver
 
         % Native coordinate kind.
         %
-        % `coordinateKind` is `"z"`, `"wkb"`, `"bandwidth"`, or `"density"`.
+        % For a supplied grid this reports `grid.kind`. Otherwise the choices
+        % are `"z"`, `"wkb"`, `"bandwidth"`, or `"density"`.
         % The classical `"wkb"` stretch uses $$dx/dz=N$$ independently of
         % physical rotation and requires strictly positive stratification.
         % The `"bandwidth"` stretch uses $$dx/dz=\sqrt{B}$$, where
@@ -44,12 +52,12 @@ classdef IMSolverSpectral < IMSolver
         % and $$\tilde f=2\Omega\cos\phi$$ uses the full horizontal
         % rotation component. At `rotationRate=0` this reduces to $$dx/dz=N$$.
         % This numerical monitor does not add nontraditional wave dynamics.
-        % The `"wkb"`, `"bandwidth"`, and `"density"` coordinates require an `IMInternalModes` EVP or
-        % `IMGeostrophicZeroAPVModes` problem because their coordinate maps
-        % use the problem-owned `N2` profile.
+        % Building these stretched coordinates from the problem requires
+        % an `IMInternalModes` EVP or `IMGeostrophicZeroAPVModes` problem.
+        % A supplied grid already carries its map.
         %
         % - Topic: Inspect solvers
-        coordinateKind
+        coordinateKind = "z"
 
         % Native Lobatto grid.
         %
@@ -131,23 +139,47 @@ classdef IMSolverSpectral < IMSolver
         function self = IMSolverSpectral(options)
             % Create a coordinate-aware spectral solver.
             %
-            % The `"z"` coordinate works for any canonical EVP. The `"wkb"`,
+            % Supply `grid` alone to reuse its mapped Lobatto calculus.
+            % The grid must have at least four points and the same endpoints
+            % as the problem. Points and weights alone do not define the map
+            % or its derivatives. For $$q=dx/dz$$ the solver uses
+            % $$D_z=qD_x$$ and $$D_{zz}=q^2D_{xx}+q_zD_x$$.
+            %
+            % When building a coordinate from the problem, the `"z"`
+            % coordinate works for any canonical EVP. The `"wkb"`,
             % `"bandwidth"`, and `"density"` coordinates use the problem stratification
             % `N2`, so they can only be configured with `IMInternalModes`
             % EVPs or `IMGeostrophicZeroAPVModes` problems.
             %
             % - Topic: Create solvers
             % - Declaration: solver = IMSolverSpectral(options)
-            % - Parameter options.nEVP: number of EVP coefficients
-            % - Parameter options.coordinateKind: native coordinate kind
+            % - Parameter options.grid: optional IMVerticalGrid with mapped Lobatto calculus
+            % - Parameter options.nEVP: number of EVP coefficients, default 64 without a grid
+            % - Parameter options.coordinateKind: native coordinate kind, default `"z"` without a grid
             % - Returns solver: initialized spectral solver
             arguments
-                options.nEVP (1,1) double {mustBeInteger, mustBeGreaterThanOrEqual(options.nEVP, 4)} = 64
-                options.coordinateKind {mustBeTextScalar, mustBeMember(options.coordinateKind, ["z", "wkb", "bandwidth", "density"])} = "z"
+                options.grid (1,1) IMVerticalGrid
+                options.nEVP (1,1) double {mustBeInteger, mustBeGreaterThanOrEqual(options.nEVP, 4)}
+                options.coordinateKind {mustBeTextScalar, mustBeMember(options.coordinateKind, ["z", "wkb", "bandwidth", "density"])}
             end
 
-            self.nEVP = options.nEVP;
-            self.coordinateKind = string(options.coordinateKind);
+            if isfield(options,"grid")
+                if isfield(options,"nEVP") || isfield(options,"coordinateKind")
+                    error("IMSolverSpectral:ConflictingGridOptions","Supply grid alone. It determines both nEVP and the coordinate map.");
+                end
+                if isempty(options.grid.calculus)
+                    error("IMSolverSpectral:MissingCalculus","The spectral solver needs a mapped Lobatto grid with calculus. Points and weights alone do not specify a differentiable map.");
+                end
+                if options.grid.nPoints < 4
+                    error("IMSolverSpectral:InvalidGridSize","Supply a Lobatto grid with at least four points.");
+                end
+                self.grid = options.grid;
+                self.nEVP = self.grid.nPoints;
+                self.coordinateKind = self.grid.kind;
+            else
+                if isfield(options,"nEVP"), self.nEVP = options.nEVP; end
+                if isfield(options,"coordinateKind"), self.coordinateKind = string(options.coordinateKind); end
+            end
         end
 
         function solver = configuredForEVP(self, evp)
@@ -172,15 +204,17 @@ classdef IMSolverSpectral < IMSolver
                 solver.coordinateRotationRate = evp.rotationRate;
                 solver.coordinateLatitude = evp.latitude;
             end
-            if solver.coordinateKind == "z"
+            if isempty(solver.grid) && solver.coordinateKind == "z"
                 solver.N2Function = [];
-            elseif isa(evp, "IMInternalModes")
+            elseif isa(evp,"IMInternalModes")
                 solver.N2Function = @(z) evp.N2(z);
+            elseif ~isempty(solver.grid)
+                solver.N2Function = [];
             else
                 error("IMEigenvalueProblem:UnsupportedCoordinateKind", ...
                     "Only internal-mode EVPs support coordinateKind=""%s"".", solver.coordinateKind);
             end
-            solver = solver.setupCoordinate();
+            if isempty(solver.grid), solver = solver.setupCoordinate(); end
             solver = solver.setupNativeGrid();
         end
 
@@ -203,7 +237,7 @@ classdef IMSolverSpectral < IMSolver
             solver.N2Function = @(z) problem.N2(z);
             solver.coordinateRotationRate = problem.rotationRate;
             solver.coordinateLatitude = problem.latitude;
-            solver = solver.setupCoordinate();
+            if isempty(solver.grid), solver = solver.setupCoordinate(); end
             solver = solver.setupNativeGrid();
         end
 
@@ -326,22 +360,18 @@ classdef IMSolverSpectral < IMSolver
             z = z(:);
             nPolynomials = size(nativeModes,1);
             if nPolynomials == self.nEVP && self.isNativePhysicalGrid(z)
-                TOut = self.T;
-                TxOut = self.Tx;
-                TxxOut = self.Txx;
-            else
-                x = self.clampNativeCoordinate(self.xOfZ(z));
-                [TOut, TxOut, TxxOut] = self.chebyshevPolynomialsAtNativePoints(x,nPolynomials);
+                values = self.physicalDerivativeMatrix(derivativeOrder)*nativeModes;
+                return
             end
-            q = self.qAtZ(z);
-            qz = self.qzAtZ(z);
+            x = self.clampNativeCoordinate(self.xOfZ(z));
+            [TOut, TxOut, TxxOut] = self.chebyshevPolynomialsAtNativePoints(x,nPolynomials);
             switch derivativeOrder
                 case 0
                     values = TOut*nativeModes;
                 case 1
-                    values = diag(q)*TxOut*nativeModes;
+                    values = (self.qAtZ(z).*TxOut)*nativeModes;
                 case 2
-                    values = (diag(q.*q)*TxxOut + diag(qz)*TxOut)*nativeModes;
+                    values = (self.qAtZ(z).^2.*TxxOut + self.qzAtZ(z).*TxOut)*nativeModes;
                 otherwise
                     error("IMSolverSpectral:UnsupportedDerivativeOrder", ...
                         "Derivative order %d is not supported.", derivativeOrder);
@@ -379,6 +409,13 @@ classdef IMSolverSpectral < IMSolver
                 error("IMSolverSpectral:InvalidGridValues", "Grid values must have one row per native grid point.");
             end
 
+            if ~isempty(self.grid)
+                primitive = self.grid.calculus.integrateFromBottom(flipud(gridValues));
+                nativeIntegral = -primitive.coefficients;
+                % T_j(1) = 1 for every j. Only the constant changes the reference.
+                nativeIntegral(1,:) = -sum(nativeIntegral(2:end,:),1);
+                return
+            end
             q = self.qAtZ(self.zNative);
             integrandCoefficients = self.T \ (gridValues./q(:));
             nativeIntegral = zeros(size(integrandCoefficients,1)+1,size(integrandCoefficients,2));
@@ -513,7 +550,9 @@ classdef IMSolverSpectral < IMSolver
             % The supplied `integrand` is a physical-coordinate integrand
             % sampled at `z`. The method integrates
             % $$f(z(x))\,q^{-1}(z(x))$$ in the native coordinate $$x$$,
-            % where $$q=dx/dz$$.
+            % where $$q=dx/dz$$. Over the full column, a supplied grid's
+            % physical weights apply directly, including their normalization
+            % to integrate constants exactly.
             %
             % - Topic: Evaluate native modes
             % - Developer: true
@@ -538,6 +577,15 @@ classdef IMSolverSpectral < IMSolver
                     "The integrand must have one value per native grid point.");
             end
 
+            if ~isempty(self.grid)
+                if self.boundsCoverDomain(zBounds)
+                    value = self.grid.integrate(flipud(integrand));
+                else
+                    primitive = self.grid.calculus.integrateFromBottom(flipud(integrand));
+                    value = diff(primitive.evaluate(sort(zBounds)));
+                end
+                return
+            end
             q = self.qAtZ(self.zNative);
             integrandCheb = InternalModesSpectral.fct(integrand(:)./q(:));
             if self.boundsCoverDomain(zBounds)
@@ -563,7 +611,13 @@ classdef IMSolverSpectral < IMSolver
             z = z(:);
             x = NaN(size(z));
             inside = z >= self.zDomain(1) & z <= self.zDomain(2);
-            if any(inside), x(inside) = feval(self.coordinateMap_,z(inside)); end
+            if any(inside)
+                if isempty(self.grid)
+                    x(inside) = feval(self.coordinateMap_,z(inside));
+                else
+                    x(inside) = self.grid.calculus.coordinateAtDepth(z(inside));
+                end
+            end
             x = reshape(x,shape);
         end
 
@@ -580,6 +634,11 @@ classdef IMSolverSpectral < IMSolver
             inside = x >= self.xReference(1) & x <= self.xReference(end);
             if ~any(inside), z = reshape(z,shape); return; end
             target = x(inside);
+            if ~isempty(self.grid)
+                z(inside) = self.grid.calculus.depthAtCoordinate(target);
+                z = reshape(z,shape);
+                return
+            end
             lower = repmat(self.zDomain(1),size(target));
             upper = repmat(self.zDomain(2),size(target));
             for iteration = 1:55
@@ -610,6 +669,10 @@ classdef IMSolverSpectral < IMSolver
             end
             if ~self.boundsCoverDomain(zBounds)
                 weights = innerProductWeights@IMSolver(self,z,zBounds);
+                return
+            end
+            if ~isempty(self.grid)
+                weights = flipud(self.grid.weights);
                 return
             end
 
@@ -682,28 +745,51 @@ classdef IMSolverSpectral < IMSolver
         end
 
         function self = setupNativeGrid(self)
-            xMin = min(self.xReference);
-            xMax = max(self.xReference);
-            self.xNative = ((xMax - xMin)/2)*(cos(((0:self.nEVP-1).')*pi/(self.nEVP-1)) + 1) + xMin;
-            self.zNative = self.zOfX(self.xNative);
-            self.zNative(1) = self.zDomain(2);
-            self.zNative(end) = self.zDomain(1);
+            if isempty(self.grid)
+                xMin = min(self.xReference);
+                xMax = max(self.xReference);
+                self.xNative = ((xMax - xMin)/2)*(cos(((0:self.nEVP-1).')*pi/(self.nEVP-1)) + 1) + xMin;
+                self.zNative = self.zOfX(self.xNative);
+                self.zNative(1) = self.zDomain(2);
+                self.zNative(end) = self.zDomain(1);
+                q = self.qAtZ(self.zNative);
+                qz = self.qzAtZ(self.zNative);
+            else
+                if ~isequal(self.grid.zDomain,self.zDomain)
+                    error("IMSolverSpectral:GridDomainMismatch","The supplied grid and the problem must have the same bottom and surface depths.");
+                end
+                % This immutable map is independent of all problem coefficients.
+                if ~isempty(self.T), return, end
+                self.zReference = self.grid.z;
+                self.xReference = self.grid.calculus.nativeCoordinate;
+                [self.qReference,self.qzReference] = self.grid.calculus.metricAtDepth(self.zReference);
+                % Collocation rows start at the surface. Polynomial degrees
+                % still increase from left to right.
+                self.zNative = flipud(self.zReference);
+                self.xNative = flipud(self.xReference);
+                q = flipud(self.qReference);
+                qz = flipud(self.qzReference);
+            end
             [self.T, self.Tx, self.Txx] = self.chebyshevPolynomialsAtNativePoints(self.xNative);
-            % Value-class copies carry preparation for this exact native grid.
-            % Both configuration factories rebuild these fields together.
             self.nativeFactorization_ = decomposition(self.T,'lu');
-            q = self.qAtZ(self.zNative);
-            qz = self.qzAtZ(self.zNative);
-            self.nativeFirstDerivative_ = diag(q)*self.Tx;
-            self.nativeSecondDerivative_ = diag(q.*q)*self.Txx + diag(qz)*self.Tx;
+            self.nativeFirstDerivative_ = q.*self.Tx;
+            self.nativeSecondDerivative_ = q.^2.*self.Txx + qz.*self.Tx;
         end
 
         function q = qAtZ(self, z)
-            q = feval(self.coordinateDerivative_,z);
+            if isempty(self.grid)
+                q = feval(self.coordinateDerivative_,z);
+            else
+                q = self.grid.calculus.metricAtDepth(z);
+            end
         end
 
         function qz = qzAtZ(self, z)
-            qz = feval(self.coordinateSecondDerivative_,z);
+            if isempty(self.grid)
+                qz = feval(self.coordinateSecondDerivative_,z);
+            else
+                [~,qz] = self.grid.calculus.metricAtDepth(z);
+            end
         end
 
         function x = clampNativeCoordinate(self, x)

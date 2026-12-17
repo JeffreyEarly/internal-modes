@@ -1,5 +1,5 @@
 classdef IMLobattoCalculus
-    % Reconstruct and differentiate mapped Chebyshev-Lobatto samples.
+    % Reconstruct, differentiate and integrate mapped Chebyshev-Lobatto samples.
     %
     % One global polynomial in the increasing native coordinate reconstructs
     % each column of samples. A positive metric $$q=dx/dz$$ defines the map
@@ -41,6 +41,71 @@ classdef IMLobattoCalculus
             Dz = self.derivativeAtNodes(self.z,self.nativeCoordinate);
         end
 
+        function Dzz = secondDerivativeMatrix(self)
+            % Differentiate the native interpolant twice in physical depth.
+            %
+            % Apply the chain rule before sampling. Squaring the first
+            % derivative matrix would interpolate the product with $$q$$.
+            %
+            % - Topic: Apply vertical calculus
+            % - Declaration: Dzz = calculus.secondDerivativeMatrix()
+            % - Returns Dzz: nodal matrix $$q^2D_{xx}+q_zD_x$$ in inverse square meters
+            [q,qz] = self.metricAtDepth(self.z);
+            domain = self.nativeCoordinate([1 end]).';
+            n = numel(self.z);
+            Dzz = q.^2.*diffmat(n,2,domain) + qz.*diffmat(n,1,domain);
+        end
+
+        function values = differentiate(self,samples)
+            % Compute the first physical depth derivative of each sampled column.
+            %
+            % - Topic: Apply vertical calculus
+            % - Declaration: values = calculus.differentiate(samples)
+            % - Parameter samples: real or complex columns in increasing depth order
+            % - Returns values: first derivatives on the original grid
+            arguments (Input)
+                self (1,1) IMLobattoCalculus
+                samples (:,:) double {mustBeFinite}
+            end
+            arguments (Output)
+                values (:,:) double
+            end
+            self.validateSamples(samples);
+            values = self.differentiateSeries(chebvals2chebcoeffs(samples));
+        end
+
+        function [q,qz] = metricAtDepth(self,zQuery)
+            % Evaluate the coordinate metric and optionally its depth derivative.
+            %
+            % A second derivative in physical depth requires a unique
+            % metric derivative at each evaluation point.
+            %
+            % - Topic: Apply vertical calculus
+            % - Declaration: [q,qz] = calculus.metricAtDepth(zQuery)
+            % - Parameter zQuery: in-domain depths in meters
+            % - Returns q: positive $$dx/dz$$ with the shape of zQuery
+            % - Returns qz: $$dq/dz$$ with the shape of zQuery
+            arguments (Input)
+                self (1,1) IMLobattoCalculus
+                zQuery double {mustBeReal,mustBeFinite}
+            end
+            self.validateDepths(zQuery);
+            q = reshape(feval(self.metric,zQuery(:)),size(zQuery));
+            if ~isreal(q) || any(~isfinite(q) | q <= 0,"all")
+                error("IMLobattoCalculus:InvalidMetric","The metric must be finite and strictly positive at the requested depths.");
+            end
+            if nargout > 1
+                derivative = diff(self.metric);
+                qz = reshape(feval(derivative,zQuery(:)),size(zQuery));
+                if ~isreal(qz) || any(~isfinite(qz),"all")
+                    error("IMLobattoCalculus:InvalidMetricDerivative","The map must have a finite real metric derivative at the requested depths.");
+                end
+                if numel(self.metric.domain) > 2
+                    self.validateMetricJoins(derivative,zQuery);
+                end
+            end
+        end
+
         function P = interpolationMatrix(self,zQuery)
             % Evaluate the native interpolant at depths in the domain.
             %
@@ -63,9 +128,7 @@ classdef IMLobattoCalculus
                 self (1,1) IMLobattoCalculus
                 zQuery double {mustBeReal,mustBeFinite}
             end
-            if any(zQuery < self.z(1) | zQuery > self.z(end),"all")
-                error("IMLobattoCalculus:OutsideDomain","Query depths must lie within the grid domain.");
-            end
+            self.validateDepths(zQuery);
             x = feval(self.map,zQuery(:));
             [atNode,index] = ismember(zQuery(:),self.z);
             x(atNode) = self.nativeCoordinate(index(atNode));
@@ -113,18 +176,19 @@ classdef IMLobattoCalculus
             weights = w(:)./feval(self.metric,zQuery);
         end
 
-        function [zQuery,weights,Dz] = lobattoRule(self,nPoints)
+        function [zQuery,weights,Dz,refined] = lobattoRule(self,nPoints)
             % Resample the same map at another Lobatto resolution.
             %
             % The map and its smoothing length are fixed. The returned
             % Clenshaw-Curtis weights integrate constants exactly.
             %
             % - Topic: Apply vertical calculus
-            % - Declaration: [zQuery,weights,Dz] = calculus.lobattoRule(nPoints)
+            % - Declaration: [zQuery,weights,Dz,refined] = calculus.lobattoRule(nPoints)
             % - Parameter nPoints: number of Lobatto nodes, including endpoints
             % - Returns zQuery: increasing reference depths in meters
             % - Returns weights: mapped quadrature weights in meters
             % - Returns Dz: physical first-derivative matrix on zQuery
+            % - Returns refined: the same map bound to the new Lobatto nodes
             arguments
                 self (1,1) IMLobattoCalculus
                 nPoints (1,1) double {mustBeInteger,mustBeGreaterThanOrEqual(nPoints,3)}
@@ -136,6 +200,38 @@ classdef IMLobattoCalculus
             if nargout >= 3
                 Dz = self.derivativeAtNodes(zQuery,x);
             end
+            if nargout >= 4
+                refined = IMLobattoCalculus(self.metric,self.map,zQuery,x);
+            end
+        end
+
+        function primitive = integrateFromBottom(self,samples)
+            % Integrate the interpolant of $$v/q$$ in the native coordinate.
+            %
+            % The primitive vanishes at the bottom. Its degree can exceed
+            % that of the samples by one. Use primitive.differentiate() to
+            % recover the integrand with that term intact. The integral
+            % uses the actual Jacobian without grid weight normalization.
+            %
+            % - Topic: Apply vertical calculus
+            % - Declaration: primitive = calculus.integrateFromBottom(samples)
+            % - Parameter samples: real or complex columns in increasing depth order
+            % - Returns primitive: IMLobattoPrimitive with nodal values and full coefficients
+            arguments (Input)
+                self (1,1) IMLobattoCalculus
+                samples (:,:) double {mustBeFinite}
+            end
+            arguments (Output)
+                primitive (1,1) IMLobattoPrimitive
+            end
+            self.validateSamples(samples);
+            c = chebvals2chebcoeffs(samples./self.metricAtDepth(self.z));
+            coefficients = zeros(size(c,1)+1,size(c,2),"like",c);
+            for j = 1:size(c,2)
+                coefficients(:,j) = InternalModesSpectral.IntegrateChebyshevVector(c(:,j));
+            end
+            halfLength = diff(self.nativeCoordinate([1 end]))/2;
+            primitive = IMLobattoPrimitive(self,halfLength*coefficients);
         end
 
         function values = integrateFromSurface(self,samples,zQuery)
@@ -268,6 +364,16 @@ classdef IMLobattoCalculus
         end
     end
 
+    methods (Access = ?IMLobattoPrimitive)
+        function values = differentiateSeries(self,coefficients)
+            % Differentiate at full degree, then sample on the original grid.
+            derivative = diff(chebtech2({[],coefficients}));
+            c = chebtech2.alias(derivative.coeffs,numel(self.z));
+            scale = 2/diff(self.nativeCoordinate([1 end]));
+            values = scale*self.metricAtDepth(self.z).*chebcoeffs2chebvals(c);
+        end
+    end
+
     methods (Access = private)
         function self = IMLobattoCalculus(metric,map,z,x)
             domain = metric.domain([1 end]);
@@ -294,6 +400,29 @@ classdef IMLobattoCalculus
             Dz = feval(self.metric,z).*diffmat(numel(z),1,x([1 end]).');
         end
 
+        function validateDepths(self,zQuery)
+            if any(zQuery < self.z(1) | zQuery > self.z(end),"all")
+                error("IMLobattoCalculus:OutsideDomain","Query depths must lie within the grid domain.");
+            end
+        end
+
+        function validateMetricJoins(self,derivative,zQuery)
+            % Inversion can put a node within roundoff of a breakpoint.
+            % Chebfun averages one-sided limits there, which can hide a kink.
+            joins = self.metric.domain(2:end-1).';
+            tolerance = 64*eps(max(abs(self.z)));
+            joins = joins(ismembertol(joins,zQuery(:),tolerance,DataScale=1));
+            if isempty(joins), return; end
+            q = [feval(self.metric,joins,'left'),feval(self.metric,joins,'right')];
+            qz = [feval(derivative,joins,'left'),feval(derivative,joins,'right')];
+            scale = max(abs(q),[],2);
+            slopeScale = max([abs(qz),scale/diff(self.z([1 end]))],[],2);
+            if any(abs(diff(q,1,2)) > 1e-10*scale | abs(diff(qz,1,2)) > 1e-8*slopeScale)
+                error("IMLobattoCalculus:InvalidMetricDerivative", ...
+                    "The metric or its slope jumps at a requested depth. Choose a smooth map for second derivatives.");
+            end
+        end
+
         function P = interpolationAtNativePoints(self,x)
             [atNode,index] = ismember(x,self.nativeCoordinate);
             P = zeros(numel(x),numel(self.z));
@@ -311,11 +440,12 @@ classdef IMLobattoCalculus
 
     methods (Static, Access = private)
         function map = integratedMetric(metric)
-            if ~isreal(metric)
-                error("IMLobattoCalculus:InvalidMetric","The represented coordinate metric must be real.");
+            if ~isa(metric,"chebfun") || isempty(metric) || size(metric,2) ~= 1 || ~isreal(metric)
+                error("IMLobattoCalculus:InvalidMetric","Supply one real Chebfun column for the coordinate metric.");
             end
             minimum = min(metric);
-            if ~isfinite(minimum) || minimum <= 0
+            if ~isfinite(minimum) || minimum <= 0 || ~isfinite(max(metric)) || ...
+                    any(~isfinite(metric.pointValues) | metric.pointValues <= 0)
                 error("IMLobattoCalculus:InvalidMetric","The represented coordinate metric must be finite and strictly positive.");
             end
             map = cumsum(metric);

@@ -50,6 +50,64 @@ classdef IMVerticalGridTests < matlab.unittest.TestCase
             end
         end
 
+        function bandwidthKeepsTheDefaultAndAcceptsLengthsInMeters(testCase)
+            background = IMVerticalGridTests.neutralBackground();
+            breaks = [-400 -200];
+            legacy = IMVerticalGrid.smoothedBandwidth(background,33,breakpoints=breaks);
+            grid = IMVerticalGrid.bandwidth(background,33,breakpoints=breaks);
+            testCase.verifyEqual(grid.kind,"smoothedBandwidth")
+            testCase.verifyEqual(grid.design.smoothingLength,2.5*background.D/32)
+            testCase.verifyEqual(grid.z,legacy.z,AbsTol=1e-10)
+            testCase.verifyEqual(grid.weights,legacy.weights,RelTol=1e-12)
+
+            wide = IMVerticalGrid.bandwidth(background,33,smoothingLength=150,breakpoints=breaks);
+            testCase.verifyEqual(wide.design.smoothingLength,150)
+            testCase.verifyEqual(wide.design.breakpoints,[-1000 breaks 0])
+            testCase.verifyLessThan(wide.design.filterRelativeResidual,1e-9)
+            testCase.verifyGreaterThan(norm(wide.z-grid.z,Inf),1)
+        end
+
+        function zeroSmoothingMatchesIndependentBandwidthSolver(testCase)
+            N2 = @(z) 1e-8*exp(2*z/700);
+            background = IMBackground(N2=N2,zDomain=[-1000 0],latitude=33,surfaceCondition="rigidLid");
+            grid = IMVerticalGrid.bandwidth(background,33,smoothingLength=0);
+            evp = IMInternalModes.hydrostaticGModes(N2=N2,zDomain=background.zDomain,latitude=background.latitude,rotationRate=background.rotationRate,surfaceBoundary=IMBoundaryCondition.dirichlet());
+            solver = IMSolverSpectral(nEVP=33,coordinateKind="bandwidth").configuredForEVP(evp);
+            [z,weights] = solver.nativeQuadratureRule(background.zDomain);
+            testCase.verifyEqual(grid.kind,"bandwidth")
+            testCase.verifyEqual(grid.design.smoothingLength,0)
+            testCase.verifyEmpty(grid.design.filterNeumannResidual)
+            testCase.verifyEqual(grid.calculus.nativeCoordinate,flipud(solver.xNative),AbsTol=5e-14)
+            testCase.verifyEqual(grid.z,z,AbsTol=2e-10)
+            testCase.verifyEqual(grid.weights,weights*(background.D/sum(weights)),RelTol=2e-11)
+            testCase.verifyEqual(grid.integrate(ones(33,1)),background.D,AbsTol=1e-11)
+        end
+
+        function customMetricDefinesBothGridAndCalculus(testCase)
+            % q = 1 + (z+5)/3 gives x = t + t^2/6 with t = z+5.
+            metric = chebfun(@(z) 1+(z+5)/3,[-5 -2]);
+            grid = IMVerticalGrid.fromMetric(metric,17);
+            x = 4.5*(1-cos(pi*(0:16).'/16))/2;
+            testCase.verifyEqual(grid.kind,"custom")
+            testCase.verifyEqual(grid.zDomain,[-5 -2])
+            testCase.verifyEqual(grid.z,-8+sqrt(9+6*x),AbsTol=1e-13)
+            testCase.verifyEqual(grid.calculus.nativeCoordinate,x,AbsTol=1e-13)
+            testCase.verifyEqual(grid.calculus.firstDerivativeMatrix()*x,1+(grid.z+5)/3,AbsTol=1e-11)
+            testCase.verifyGreaterThan(min(grid.weights),0)
+            testCase.verifyEqual(grid.integrate(ones(17,1)),3,AbsTol=1e-13)
+        end
+
+        function invalidLengthsAndDegenerateMetricsAreRejected(testCase)
+            background = IMBackground(N2=@(z) z.^2,zDomain=[-1 0],rotationRate=0,surfaceCondition="freeSurface");
+            for lengthInMeters = {-1,Inf,NaN,[0 1]}
+                testCase.verifyError(@() IMVerticalGrid.bandwidth(background,17,smoothingLength=lengthInMeters{1}),"IMVerticalGrid:InvalidSmoothingLength")
+            end
+            testCase.verifyError(@() IMVerticalGrid.smoothedBandwidth(background,17,smoothingLength=0),"IMVerticalGrid:InvalidSmoothingLength")
+            testCase.verifyError(@() IMVerticalGrid.bandwidth(background,17,smoothingLength=0),"IMVerticalGrid:InvalidBandwidth")
+            testCase.verifyError(@() IMVerticalGrid.fromMetric(chebfun(@(z) z,[-1 1]),17),"IMLobattoCalculus:InvalidMetric")
+            testCase.verifyError(@() IMVerticalGrid.fromMetric(chebfun(@(z) [z+2,z+3],[-1 1]),17),"IMLobattoCalculus:InvalidMetric")
+        end
+
         function reproducesCoordinateGridStudyNodes(testCase)
             fixture = readtable(fullfile(fileparts(mfilename("fullpath")),"Fixtures","IMVerticalGridNeutralSmoothedNodes.csv"));
             background = IMVerticalGridTests.neutralBackground();

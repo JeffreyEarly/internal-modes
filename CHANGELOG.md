@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reuse one mapped Chebyshev–Lobatto grid for spectral solves, differentiation, quadrature and bottom-referenced integration. Choose smoothed or unsmoothed bandwidth with `IMVerticalGrid.bandwidth`.
+- Build a depth-orthonormal basis from supplied profiles with `IMGalerkinSpace`. Project vertical flux divergences with explicit boundary fluxes and solve free-surface wave, PV and boundary-buoyancy problems in the same space.
+- Generate profiles ranked by kinetic energy after a surface impulse with `IMSurfaceImpulseModes`. The shared-grid example and convergence tests distinguish weak residuals from errors in profiles and surface shear.
+
 ## [2.0.0-beta.11] - 2026-11-05
 
 - Provide explicit mapped Chebyshev–Lobatto calculus for physical-depth, WKB, and smoothed-bandwidth grids. The retained metric defines nodal derivatives, interpolation, quadrature, surface-referenced integrals, endpoint traces, and numeric snapshots independently of an EVP solve.

@@ -2,20 +2,21 @@ classdef IMVerticalGrid
     % Fixed physical sample points and quadrature weights for one column.
     %
     % A vertical grid is the sampling rule shared by every mode family and
-    % horizontal wavenumber of a model. It is independent of the numerical
-    % coordinate used to solve any eigenvalue problem: modes may be solved
-    % at much higher resolution and then evaluated on these points.
+    % horizontal wavenumber of a model. Supply a mapped Lobatto grid to
+    % `IMSolverSpectral(grid=grid)` to solve on these same points, or solve
+    % independently at higher resolution and evaluate the modes here.
     %
     % The default rule is the smoothed-bandwidth grid. It places mapped
     % Clenshaw-Curtis points in the coordinate $$x=\int\sqrt{Q}\,dz$$, where
     % $$Q-L_s^2Q_{zz}=B$$ with homogeneous Neumann conditions, and
     % $$B=\sqrt{(N^2+\tilde f^2-f_0^2)^2+4f_0^2\tilde f^2}$$ is the local
     % squared-frequency bandwidth. The default smoothing length is
-    % $$L_s=2.5\,D/(N_z-1)$$.
+    % $$L_s=2.5\,D/(N_z-1)$$. Setting `smoothingLength=0` uses $$Q=B$$
+    % directly. Smoothing changes only the grid, leaving $$N^2$$ intact.
     %
     % ```matlab
     % background = IMBackground(N2=@(z) 1e-5+5e-5*exp(z/300),zDomain=[-2000 0],surfaceCondition="freeSurface");
-    % grid = IMVerticalGrid.smoothedBandwidth(background,65);
+    % grid = IMVerticalGrid.bandwidth(background,65);
     % grid.z; grid.weights;
     % ```
     %
@@ -35,7 +36,7 @@ classdef IMVerticalGrid
 
         % Nonnegative physical quadrature weights, summing to the column depth.
         %
-        % Smoothed-bandwidth and physical-depth weights are strictly positive.
+        % The mapped Lobatto factories return strictly positive weights.
         % Mode-root weights can vanish where every fitting mode vanishes.
         %
         % - Topic: Inspect a vertical grid
@@ -46,7 +47,7 @@ classdef IMVerticalGrid
         % - Topic: Inspect a vertical grid
         zDomain
 
-        % Grid rule: `"smoothedBandwidth"`, `"wkb"`, `"physicalDepth"`, `"modeRoots"` or `"custom"`.
+        % Grid rule: `"smoothedBandwidth"`, `"bandwidth"`, `"wkb"`, `"physicalDepth"`, `"modeRoots"` or `"custom"`.
         %
         % - Topic: Inspect a vertical grid
         kind
@@ -147,6 +148,10 @@ classdef IMVerticalGrid
 
         function value = integrate(self,values)
             % Apply the quadrature rule along the first dimension.
+            %
+            % Mapped Lobatto weights include the physical Jacobian and a
+            % common factor that makes their sum equal the depth. Evaluating
+            % the bottom primitive at the surface uses the unscaled rule.
             %
             % - Topic: Inspect a vertical grid
             % - Declaration: value = integrate(grid,values)
@@ -251,6 +256,29 @@ classdef IMVerticalGrid
             grid = IMVerticalGrid(z=z,weights=w,zDomain=background.zDomain,kind="wkb",design=design,calculus=calculus);
         end
 
+        function grid = fromMetric(metric,nPoints)
+            % Create a mapped Lobatto grid from a custom metric.
+            %
+            % The chebfun domain sets the physical depth interval. The
+            % native coordinate is $$x(z)=\int_{z_b}^{z}q(s)\,ds$$.
+            %
+            % - Topic: Create a vertical grid
+            % - Declaration: grid = IMVerticalGrid.fromMetric(metric,nPoints)
+            % - Parameter metric: one real, strictly positive chebfun representing $$q=dx/dz$$
+            % - Parameter nPoints: number of points, at least three
+            % - Returns grid: custom grid with mapped quadrature and calculus
+            arguments (Input)
+                metric {mustBeA(metric,"chebfun")}
+                nPoints (1,1) double {mustBeInteger,mustBeGreaterThanOrEqual(nPoints,3)}
+            end
+            arguments (Output)
+                grid (1,1) IMVerticalGrid
+            end
+            [calculus,z,w] = IMLobattoCalculus.forMetric(metric,nPoints);
+            design = struct(rule="custom",weightRule="Mapped Clenshaw-Curtis, normalized to integrate the column depth");
+            grid = IMVerticalGrid(z=z,weights=w,design=design,calculus=calculus);
+        end
+
         function grid = smoothedBandwidth(background,nPoints,options)
             % Create the default smoothed-bandwidth grid for a background.
             %
@@ -273,14 +301,45 @@ classdef IMVerticalGrid
                 options.smoothingLength double {mustBeReal} = []
                 options.breakpoints (1,:) double {mustBeReal, mustBeFinite} = zeros(1,0)
             end
+            if isequal(options.smoothingLength,0)
+                error("IMVerticalGrid:InvalidSmoothingLength","Use IMVerticalGrid.bandwidth with smoothingLength=0 for an unsmoothed grid.");
+            end
+            args = namedargs2cell(options);
+            grid = IMVerticalGrid.bandwidth(background,nPoints,args{:});
+        end
+
+        function grid = bandwidth(background,nPoints,options)
+            % Create a Lobatto grid in the raw or smoothed bandwidth coordinate.
+            %
+            % Omit `smoothingLength` for the default Neumann filter, or
+            % supply its length in meters. Zero bypasses the filter and
+            % uses $$dx/dz=\sqrt{B}$$, which must be positive throughout
+            % the column. Smoothing changes only the coordinate.
+            %
+            % - Topic: Create a vertical grid
+            % - Declaration: grid = IMVerticalGrid.bandwidth(background,nPoints,options)
+            % - Parameter background: IMBackground defining stratification and rotation
+            % - Parameter nPoints: number of points, at least three
+            % - Parameter options.smoothingLength: nonnegative length in meters, default $$2.5D/(N_z-1)$$
+            % - Parameter options.breakpoints: interior depths where the stratification is not smooth
+            % - Returns grid: bandwidth grid with map diagnostics in `design`
+            arguments (Input)
+                background (1,1) IMBackground
+                nPoints (1,1) double {mustBeInteger,mustBeGreaterThanOrEqual(nPoints,3)}
+                options.smoothingLength double {mustBeReal} = []
+                options.breakpoints (1,:) double {mustBeReal,mustBeFinite} = zeros(1,0)
+            end
+            arguments (Output)
+                grid (1,1) IMVerticalGrid
+            end
             domain = background.zDomain;
             D = background.D;
             if isempty(options.smoothingLength)
                 Ls = IMVerticalGrid.defaultSmoothingLength(D,nPoints);
             else
                 Ls = options.smoothingLength;
-                if ~isscalar(Ls) || ~isfinite(Ls) || Ls <= 0
-                    error("IMVerticalGrid:InvalidSmoothingLength","smoothingLength must be a positive finite scalar.");
+                if ~isscalar(Ls) || ~isfinite(Ls) || Ls < 0
+                    error("IMVerticalGrid:InvalidSmoothingLength","smoothingLength must be a nonnegative finite scalar in meters.");
                 end
             end
             interior = unique(options.breakpoints(options.breakpoints > domain(1) & options.breakpoints < domain(2)));
@@ -294,30 +353,27 @@ classdef IMVerticalGrid
             if any(~isfinite(BCheck)) || ~isreal(BCheck) || max(BCheck) <= 0
                 error("IMVerticalGrid:InvalidBandwidth","The bandwidth must be finite, real and positive somewhere; supply N2 or nonzero rotation.");
             end
-            B = chebfun(BFunction,breaks,'splitting','on');
-            meanB = sum(B)/D;
-            % Residuals are evaluated one-sided at interior breakpoints: at a
-            % jump in N2, Q_zz jumps and a two-sided evaluation would mix the
-            % averaged Chebfun value with one side of the source.
-            zResidual = IMVerticalGrid.oneSidedCheckPoints(domain,interior,2001);
-            BResidual = BFunction(zResidual);
-            [valueQ,derivativeQ,secondQ,conditioning] = IMVerticalGrid.neumannFilter(B,breaks,Ls,D,"direct");
-            filterResidual = max(abs(valueQ(zResidual)-Ls^2*secondQ(zResidual)-BResidual))/max(BCheck);
-            neumannResidual = D*max(abs(derivativeQ(domain)))/max(abs(valueQ(zCheck)));
-            if filterResidual > 1e-9 || neumannResidual > 1e-9
-                % A nearly constant Q can lose small curvature when simplified;
-                % solve for its variation about the preserved mean instead.
-                [valueQ,derivativeQ,secondQ,conditioning] = IMVerticalGrid.neumannFilter(B-meanB,breaks,Ls,D,"centered",meanB);
-                filterResidual = max(abs(valueQ(zResidual)-Ls^2*secondQ(zResidual)-BResidual))/max(BCheck);
-                neumannResidual = D*max(abs(derivativeQ(domain)))/max(abs(valueQ(zCheck)));
-            end
-            QCheck = valueQ(zCheck);
-            if min(QCheck) <= 0 || filterResidual > 1e-9 || neumannResidual > 1e-9
-                error("IMVerticalGrid:UnqualifiedFilter","The smoothing filter failed its positivity or 1e-9 residual check.");
+            if Ls == 0
+                if any(BCheck <= 0)
+                    error("IMVerticalGrid:InvalidBandwidth","The unsmoothed bandwidth must be strictly positive throughout the column. Supply a positive smoothingLength.");
+                end
+                kind = "bandwidth";
+                valueQ = BFunction;
+                equation = "Q=B";
+                conditioning = "none";
+                filterResidual = [];
+                neumannResidual = [];
+            else
+                kind = "smoothedBandwidth";
+                equation = "Q-Ls^2*Q_zz=B, Q_z=0 at both endpoints";
+                [valueQ,conditioning,filterResidual,neumannResidual] = IMVerticalGrid.filteredBandwidth(BFunction,breaks,Ls,zCheck,BCheck);
             end
             qFunction = @(z) sqrt(valueQ(z));
             q = chebfun(qFunction,breaks,'splitting','on');
             qMin = min(q); qMax = max(q);
+            if ~isreal(q) || ~isfinite(qMin) || ~isfinite(qMax) || qMin <= 0
+                error("IMVerticalGrid:UnqualifiedMap","The represented bandwidth metric must be finite, real and strictly positive throughout the column.");
+            end
             map = cumsum(q);
             map = map-feval(map,domain(1));
             lengthX = feval(map,domain(2));
@@ -339,15 +395,15 @@ classdef IMVerticalGrid
             if any(diff(z) <= 0) || any(~isfinite(w) | w <= 0) || inversionResidual > 1e-10
                 error("IMVerticalGrid:UnqualifiedMap","The coordinate map must be invertible with positive weights.");
             end
-            design = struct(rule="smoothedBandwidth",smoothingLength=Ls, ...
+            design = struct(rule=kind,smoothingLength=Ls, ...
                 smoothingLengthInGridSpacings=Ls*(nPoints-1)/D,tildeF=tildeF,breakpoints=breaks, ...
-                filterEquation="Q-Ls^2*Q_zz=B, Q_z=0 at both endpoints",filterConditioning=conditioning, ...
+                filterEquation=equation,filterConditioning=conditioning, ...
                 filterRelativeResidual=filterResidual,filterNeumannResidual=neumannResidual, ...
                 qMin=qMin,qMax=qMax,nativeCoordinate=x,coordinateLength=lengthX,mapResidual=inversionResidual, ...
                 weightRule="Mapped Clenshaw-Curtis with physical Jacobian, normalized to integrate a constant exactly", ...
                 unadjustedRelativeDepthError=abs(rawSum-D)/D);
             calculus = IMLobattoCalculus.fromMetric(q,z,x);
-            grid = IMVerticalGrid(z=z,weights=w,zDomain=domain,kind="smoothedBandwidth",design=design,calculus=calculus);
+            grid = IMVerticalGrid(z=z,weights=w,zDomain=domain,kind=kind,design=design,calculus=calculus);
         end
 
         function grid = modeRoots(basisSet,nPoints,options)
@@ -416,6 +472,32 @@ classdef IMVerticalGrid
                 z = [z breakpoint-offset breakpoint+offset]; %#ok<AGROW>
             end
             z = sort(z);
+        end
+
+        function [valueQ,conditioning,filterResidual,neumannResidual] = filteredBandwidth(BFunction,breaks,Ls,zCheck,BCheck)
+            domain = breaks([1 end]);
+            D = diff(domain);
+            B = chebfun(BFunction,breaks,'splitting','on');
+            % Residuals are evaluated one-sided at interior breakpoints: at a
+            % jump in N2, Q_zz jumps and a two-sided evaluation would mix the
+            % averaged Chebfun value with one side of the source.
+            zResidual = IMVerticalGrid.oneSidedCheckPoints(domain,breaks(2:end-1),2001);
+            BResidual = BFunction(zResidual);
+            [valueQ,derivativeQ,secondQ,conditioning] = IMVerticalGrid.neumannFilter(B,breaks,Ls,D,"direct");
+            filterResidual = max(abs(valueQ(zResidual)-Ls^2*secondQ(zResidual)-BResidual))/max(BCheck);
+            neumannResidual = D*max(abs(derivativeQ(domain)))/max(abs(valueQ(zCheck)));
+            if filterResidual > 1e-9 || neumannResidual > 1e-9
+                % A nearly constant Q can lose small curvature when simplified;
+                % solve for its variation about the preserved mean instead.
+                meanB = sum(B)/D;
+                [valueQ,derivativeQ,secondQ,conditioning] = IMVerticalGrid.neumannFilter(B-meanB,breaks,Ls,D,"centered",meanB);
+                filterResidual = max(abs(valueQ(zResidual)-Ls^2*secondQ(zResidual)-BResidual))/max(BCheck);
+                neumannResidual = D*max(abs(derivativeQ(domain)))/max(abs(valueQ(zCheck)));
+            end
+            QCheck = valueQ(zCheck);
+            if min(QCheck) <= 0 || filterResidual > 1e-9 || neumannResidual > 1e-9
+                error("IMVerticalGrid:UnqualifiedFilter","The smoothing filter failed its positivity or 1e-9 residual check.");
+            end
         end
 
         function [valueQ,derivativeQ,secondQ,conditioning] = neumannFilter(source,breaks,Ls,D,form,meanB)
