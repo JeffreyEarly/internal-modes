@@ -109,6 +109,17 @@ classdef InternalModesConstructorSmokeTests < matlab.unittest.TestCase
             testCase.verifyModes(F, G, h, zOut, 4)
         end
 
+        function constantAnalyticalModesSupportOmegaConstantNormalization(testCase)
+            im = InternalModesConstantStratification(nModes=4);
+            im.normalization = Normalization.omegaConstant;
+
+            Fomega = im.modesAtFrequency(0.8*im.N0);
+            Fk = im.modesAtWavenumber(pi/im.Lz);
+
+            testCase.verifyEqual(trapz(im.z, Fomega.^2)/im.Lz, ones(1, im.nModes), AbsTol=1e-12)
+            testCase.verifyEqual(trapz(im.z, Fk.^2)/im.Lz, ones(1, im.nModes), AbsTol=1e-12)
+        end
+
         function exponentialStratificationConstructorComputesModes(testCase)
             [~, ~, zIn, zOut, N0, b] = testCase.exponentialProfile();
 
