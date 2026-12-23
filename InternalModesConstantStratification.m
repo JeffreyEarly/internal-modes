@@ -293,7 +293,7 @@ classdef InternalModesConstantStratification < InternalModesBase
             % - Returns kConstantRatio: ratio from the active normalization to `kConstant`
             % - Returns geostrophicRatio: ratio from the active normalization to `geostrophic`
             N0_ = self.N0; % reference buoyancy frequency, radians/seconds
-            A = self.BaroclinicModeNormalization(self.normalization,k_z);
+            A = self.BaroclinicModeNormalization(self.normalization, k_z, h);
             G = A .*  sin(k_z .* (self.z + self.Lz));
             F = A .*  repmat(h.*k_z,length(self.z),1) .* cos(k_z .* (self.z + self.Lz));
             F2 = A.*A.*h.*h.*k_z.*k_z*self.Lz/2;

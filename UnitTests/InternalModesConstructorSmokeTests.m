@@ -118,6 +118,17 @@ classdef InternalModesConstructorSmokeTests < matlab.unittest.TestCase
             testCase.verifyModes(F, G, h, zOut, 4)
         end
 
+        function constantAnalyticalModesSupportVelocityAndPressureNormalization(testCase)
+            im = InternalModesConstantStratification(nModes=4);
+            im.normalization = Normalization.uMax;
+            F = im.modesAtFrequency(0.8*im.N0);
+            testCase.verifyEqual(max(abs(F), [], 1), ones(1, im.nModes), AbsTol=1e-12)
+
+            im.normalization = Normalization.surfacePressure;
+            F = im.modesAtWavenumber(pi/im.Lz);
+            testCase.verifyEqual(F(end,:), ones(1, im.nModes), AbsTol=1e-12)
+        end
+
         function constantAnalyticalModesSupportGeostrophicNormalization(testCase)
             zIn = [-4000 0];
             zOut = linspace(zIn(1), zIn(2), 33)';
